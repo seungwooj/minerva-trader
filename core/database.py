@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import sqlite3
+import json
+from datetime import datetime, date
+from pathlib import Path
+from config import DB_PATH
+
+
+def get_conn() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+def init_db():
+    conn = get_conn()
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS trades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trade_date TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            price REAL NOT NULL,
+            order_id TEXT,
+            strategy_signals TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS positions (
+            symbol TEXT PRIMARY KEY,
+            quantity INTEGER NOT NULL,
+            avg_entry_price REAL NOT NULL,
+            entry_time TEXT NOT NULL,
+            strategy_signals TEXT,
+            unrealized_pnl_pct REAL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS daily_pnl (
+            trade_date TEXT PRIMARY KEY,
+            total_trades INTEGER DEFAULT 0,
+            winning_trades INTEGER DEFAULT 0,
+            losing_trades INTEGER DEFAULT 0,
+            gross_profit REAL DEFAULT 0,
+            gross_loss REAL DEFAULT 0,
+            net_pnl REAL DEFAULT 0,
+            net_pnl_pct REAL DEFAULT 0,
+            strategy_breakdown TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS strategy_performance (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trade_date TEXT NOT NULL,
+            strategy TEXT NOT NULL,
+            total_signals INTEGER DEFAULT 0,
+            trades_taken INTEGER DEFAULT 0,
+            wins INTEGER DEFAULT 0,
+            losses INTEGER DEFAULT 0,
+            avg_pnl_pct REAL DEFAULT 0,
+            win_rate REAL DEFAULT 0,
+            weight REAL DEFAULT 0,
+            UNIQUE(trade_date, strategy)
+        );
+
+        CREATE TABLE IF NOT EXISTS trade_details (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trade_date TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            entry_price REAL NOT NULL,
+            exit_price REAL,
+            quantity INTEGER NOT NULL,
+            pnl REAL DEFAULT 0,
+            pnl_pct REAL DEFAULT 0,
+            hold_minutes REAL DEFAULT 0,
+            strategy_signals TEXT,
+            exit_reason TEXT,
+            entry_time TEXT,
+            exit_time TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS strategy_weights (
+            strategy TEXT PRIMARY KEY,
+            weight REAL NOT NULL,
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS analyst_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            report_date TEXT NOT NULL,
+            analysis TEXT,
+            recommendations TEXT,
+            applied_changes TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_trades_date ON trades(trade_date);
+        CREATE INDEX IF NOT EXISTS idx_trade_details_date ON trade_details(trade_date);
+        CREATE INDEX IF NOT EXISTS idx_strategy_perf_date ON strategy_performance(trade_date);
+    """)
+    conn.commit()
+    conn.close()
+
+
+class TradeDB:
+    def __init__(self):
+        init_db()
+
+    def record_entry(self, symbol: str, quantity: int, price: float, strategies: list[str]):
+        conn = get_conn()
+        today = date.today().isoformat()
+        signals_json = json.dumps(strategies)
+        conn.execute(
+            "INSERT INTO trades (trade_date, symbol, side, quantity, price, strategy_signals) VALUES (?, ?, 'BUY', ?, ?, ?)",
+            (today, symbol, quantity, price, signals_json),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO positions (symbol, quantity, avg_entry_price, entry_time, strategy_signals) VALUES (?, ?, ?, ?, ?)",
+            (symbol, quantity, price, datetime.now().isoformat(), signals_json),
+        )
+        conn.commit()
+        conn.close()
+
+    def record_exit(self, symbol: str, quantity: int, exit_price: float, reason: str):
+        conn = get_conn()
+        today = date.today().isoformat()
+        pos = conn.execute("SELECT * FROM positions WHERE symbol = ?", (symbol,)).fetchone()
+        if not pos:
+            conn.close()
+            return
+
+        entry_price = pos["avg_entry_price"]
+        pnl = (exit_price - entry_price) * quantity
+        pnl_pct = (exit_price - entry_price) / entry_price
+        entry_time = datetime.fromisoformat(pos["entry_time"])
+        hold_minutes = (datetime.now() - entry_time).total_seconds() / 60
+
+        conn.execute(
+            "INSERT INTO trades (trade_date, symbol, side, quantity, price, strategy_signals) VALUES (?, ?, 'SELL', ?, ?, ?)",
+            (today, symbol, quantity, exit_price, pos["strategy_signals"]),
+        )
+        conn.execute(
+            "INSERT INTO trade_details (trade_date, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, strategy_signals, exit_reason, entry_time, exit_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (today, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, pos["strategy_signals"], reason, pos["entry_time"], datetime.now().isoformat()),
+        )
+        conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
+        conn.commit()
+        conn.close()
+
+    def get_positions(self) -> list[dict]:
+        conn = get_conn()
+        rows = conn.execute("SELECT * FROM positions").fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_today_trades(self) -> list[dict]:
+        conn = get_conn()
+        today = date.today().isoformat()
+        rows = conn.execute("SELECT * FROM trade_details WHERE trade_date = ? ORDER BY exit_time DESC", (today,)).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_daily_summary(self, d: str | None = None) -> dict:
+        conn = get_conn()
+        d = d or date.today().isoformat()
+        rows = conn.execute("SELECT * FROM trade_details WHERE trade_date = ?", (d,)).fetchall()
+        conn.close()
+        if not rows:
+            return {"trade_date": d, "total": 0, "wins": 0, "losses": 0, "net_pnl": 0, "net_pnl_pct": 0}
+        trades = [dict(r) for r in rows]
+        wins = [t for t in trades if t["pnl"] > 0]
+        losses = [t for t in trades if t["pnl"] <= 0]
+        net_pnl = sum(t["pnl"] for t in trades)
+        return {
+            "trade_date": d,
+            "total": len(trades),
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate": len(wins) / len(trades) if trades else 0,
+            "net_pnl": net_pnl,
+            "net_pnl_pct": sum(t["pnl_pct"] for t in trades) / len(trades) if trades else 0,
+            "trades": trades,
+        }
+
+    def get_recent_strategy_performance(self, days: int = 5) -> list[dict]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT * FROM strategy_performance ORDER BY trade_date DESC LIMIT ?",
+            (days * 10,),
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def save_strategy_weights(self, weights: dict[str, float]):
+        conn = get_conn()
+        for strategy, weight in weights.items():
+            conn.execute(
+                "INSERT OR REPLACE INTO strategy_weights (strategy, weight, updated_at) VALUES (?, ?, ?)",
+                (strategy, weight, datetime.now().isoformat()),
+            )
+        conn.commit()
+        conn.close()
+
+    def get_strategy_weights(self) -> dict[str, float]:
+        conn = get_conn()
+        rows = conn.execute("SELECT strategy, weight FROM strategy_weights").fetchall()
+        conn.close()
+        if not rows:
+            from config import DEFAULT_STRATEGY_WEIGHTS
+            return dict(DEFAULT_STRATEGY_WEIGHTS)
+        return {r["strategy"]: r["weight"] for r in rows}
+
+    def save_daily_pnl(self, d: str, data: dict):
+        conn = get_conn()
+        conn.execute(
+            "INSERT OR REPLACE INTO daily_pnl (trade_date, total_trades, winning_trades, losing_trades, gross_profit, gross_loss, net_pnl, net_pnl_pct, strategy_breakdown) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (d, data.get("total", 0), data.get("wins", 0), data.get("losses", 0),
+             data.get("gross_profit", 0), data.get("gross_loss", 0),
+             data.get("net_pnl", 0), data.get("net_pnl_pct", 0),
+             json.dumps(data.get("strategy_breakdown", {}))),
+        )
+        conn.commit()
+        conn.close()
+
+    def get_pnl_history(self, days: int = 30) -> list[dict]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT * FROM daily_pnl ORDER BY trade_date DESC LIMIT ?", (days,)
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def save_analyst_report(self, report: str, recommendations: str, applied: str):
+        conn = get_conn()
+        conn.execute(
+            "INSERT INTO analyst_reports (report_date, analysis, recommendations, applied_changes) VALUES (?, ?, ?, ?)",
+            (date.today().isoformat(), report, recommendations, applied),
+        )
+        conn.commit()
+        conn.close()

@@ -1,0 +1,11 @@
+.env
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+__pycache__/
+*.pyc
+logs/*.log
+.venv/
+data/weights.json
+data/strategy_state.json

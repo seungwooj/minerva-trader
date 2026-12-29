@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minerva Trader Dashboard</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <header>
+        <h1>Minerva Trader</h1>
+        <span id="clock"></span>
+        <span id="market-status" class="badge">--</span>
+    </header>
+
+    <div class="grid">
+        <!-- 오늘 요약 -->
+        <div class="card summary-card">
+            <h2>Today's Summary</h2>
+            <div class="stats-row">
+                <div class="stat">
+                    <span class="stat-label">Trades</span>
+                    <span class="stat-value" id="total-trades">0</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">Win Rate</span>
+                    <span class="stat-value" id="win-rate">0%</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">Net P&L</span>
+                    <span class="stat-value" id="net-pnl">$0.00</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">W / L</span>
+                    <span class="stat-value" id="win-loss">0 / 0</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 보유 포지션 -->
+        <div class="card">
+            <h2>Open Positions</h2>
+            <table id="positions-table">
+                <thead>
+                    <tr>
+                        <th>Symbol</th>
+                        <th>Qty</th>
+                        <th>Entry</th>
+                        <th>P&L %</th>
+                        <th>Strategy</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+            <p id="no-positions" class="muted">No open positions</p>
+        </div>
+
+        <!-- P&L 차트 -->
+        <div class="card wide">
+            <h2>P&L History (30 days)</h2>
+            <canvas id="pnl-chart"></canvas>
+        </div>
+
+        <!-- 오늘 거래 내역 -->
+        <div class="card wide">
+            <h2>Today's Trades</h2>
+            <table id="trades-table">
+                <thead>
+                    <tr>
+                        <th>Symbol</th>
+                        <th>Entry</th>
+                        <th>Exit</th>
+                        <th>Qty</th>
+                        <th>P&L</th>
+                        <th>P&L %</th>
+                        <th>Hold</th>
+                        <th>Reason</th>
+                        <th>Strategy</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+            <p id="no-trades" class="muted">No trades today</p>
+        </div>
+
+        <!-- 전략 가중치 -->
+        <div class="card">
+            <h2>Strategy Weights</h2>
+            <div id="weights-container"></div>
+        </div>
+
+        <!-- 전략 성과 -->
+        <div class="card">
+            <h2>Strategy Performance (5d)</h2>
+            <table id="strategy-table">
+                <thead>
+                    <tr>
+                        <th>Strategy</th>
+                        <th>Win Rate</th>
+                        <th>Avg P&L</th>
+                        <th>Trades</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+
+        <!-- Analyst Reports -->
+        <div class="card wide">
+            <h2>Analyst Reports</h2>
+            <div id="analyst-reports"></div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+    <script src="/static/js/dashboard.js"></script>
+</body>
+</html>
