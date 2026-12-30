@@ -336,7 +336,7 @@ class TradingAgent(BaseAgent):
     def _check_positions(self):
         from config import (
             TAKE_PROFIT_PCT, TRAILING_STOP_PCT, TRAILING_ACTIVATE_PCT,
-            STOP_LOSS_PCT, MIN_HOLD_SEC,
+            STOP_LOSS_PCT, MIN_HOLD_SEC, MIN_SELL_PROFIT_PCT,
             LONG_TERM_STRATEGIES, LONG_TERM_STOP_LOSS_PCT,
             LONG_TERM_TRAILING_STOP_PCT, LONG_TERM_TRAILING_ACTIVATE_PCT,
         )
@@ -418,6 +418,10 @@ class TradingAgent(BaseAgent):
                 signals = [s.evaluate(symbol, candles, current_price) for s in entry_strats]
                 if any(s.action == "SELL" for s in signals):
                     sell_sig = next(s for s in signals if s.action == "SELL")
+                    if pnl_pct < MIN_SELL_PROFIT_PCT:
+                        logger.info("[trading] SELL signal for %s ignored: pnl %.2f%% < min sell threshold %.1f%%",
+                                    symbol, pnl_pct * 100, MIN_SELL_PROFIT_PCT * 100)
+                        continue
                     executor.execute_sell(
                         symbol, quantity, current_price,
                         f"strategy_sell/{sell_sig.strategy} ({pnl_pct*100:.2f}%)"

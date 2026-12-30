@@ -14,7 +14,13 @@ US stock day trading bot using Toss Securities Open API.
 
 - Day trading only: all positions closed 70 min before market close (fractional share deadline)
 - Stop loss: -1% per position, no exceptions
-- Max 8 simultaneous positions, 10% capital each (~$150)
+- Strategy SELL signal: only executes when profit >= 2% (MIN_SELL_PROFIT_PCT)
+  - Profit >= 2% + SELL signal → sell
+  - Profit 0%~2% + SELL signal → hold (let profit grow)
+  - Loss 0%~-1% + SELL signal → hold (wait for recovery)
+  - Loss <= -1% → stop-loss sell (overrides everything)
+- Take profit: VWAP/RSI 2% fixed, others trailing stop (+2% activate, -1.5% from peak)
+- Max 10 simultaneous positions, 2 per strategy
 - Any single strategy BUY signal triggers entry (independent judgment)
 - Only the entry strategy can trigger a SELL for that position
 - Min hold time: 5 min, cooldown after sell: 10 min same symbol
