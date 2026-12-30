@@ -128,6 +128,7 @@ class TradingAgent(BaseAgent):
         notifier.notify_trading_start(end_str, 100)
         self.emit("market_open")
         self._update_exchange_rate()
+        self._evaluate_overnight_positions()
 
     # ── main loop ─────────────────────────────────────────
 
@@ -428,8 +429,53 @@ class TradingAgent(BaseAgent):
                     )
                     self.emit("trade_executed", {"symbol": symbol, "action": "SELL", "reason": "strategy_sell", "pnl_pct": pnl_pct})
 
+    def _evaluate_overnight_positions(self):
+        """장 시작 시 오버나잇 보유 포지션 재평가 — 갭다운 등 이상 시 즉시 매도."""
+        from config import STOP_LOSS_PCT
+
+        db = self.context["db"]
+        client = self.context["client"]
+        executor = self.context["executor"]
+        notifier = self.context["notifier"]
+
+        positions = db.get_positions()
+        if not positions:
+            return
+
+        logger.info("[trading] Evaluating %d overnight positions", len(positions))
+        sold_symbols = []
+
+        for pos in positions:
+            symbol = pos["symbol"]
+            quantity = pos["quantity"]
+            entry_price = float(pos.get("avg_price", pos.get("entry_price", 0)))
+            try:
+                price_data = client.get_price(symbol)
+                current_price = float(price_data.get("lastPrice", 0))
+                pnl_pct = (current_price - entry_price) / entry_price if entry_price else 0
+
+                if pnl_pct <= STOP_LOSS_PCT:
+                    logger.info("[trading] Overnight %s gap-down %.2f%% <= %.1f%% — selling",
+                                symbol, pnl_pct * 100, STOP_LOSS_PCT * 100)
+                    executor.execute_sell(symbol, quantity, current_price, f"overnight_stoploss ({pnl_pct*100:.2f}%)")
+                    sold_symbols.append(symbol)
+                else:
+                    logger.info("[trading] Overnight %s pnl %.2f%% — keeping", symbol, pnl_pct * 100)
+            except Exception as e:
+                logger.error("[trading] Overnight eval failed for %s: %s", symbol, e)
+
+        if sold_symbols:
+            notifier._send_slack(
+                f":warning: *오버나잇 재평가* | {len(sold_symbols)}개 매도 (갭다운): {', '.join(sold_symbols)}"
+            )
+
     def _close_day_trade_positions(self):
-        from config import LONG_TERM_STRATEGIES
+        from config import (
+            LONG_TERM_STRATEGIES,
+            OVERNIGHT_HOLD_ENABLED, OVERNIGHT_HOLD_MAX,
+            OVERNIGHT_SELL_LOSS_PCT, OVERNIGHT_SELL_PROFIT_PCT,
+            OVERNIGHT_MIN_VOLUME,
+        )
 
         db = self.context["db"]
         client = self.context["client"]
@@ -441,13 +487,70 @@ class TradingAgent(BaseAgent):
         long_positions = [p for p in positions if p.get("strategy", "") in LONG_TERM_STRATEGIES]
 
         failed = []
+        overnight_held = []
+
         if day_positions:
+            sell_targets = []
+            hold_candidates = []
+
             for pos in day_positions:
                 symbol = pos["symbol"]
-                quantity = pos["quantity"]
                 try:
                     price_data = client.get_price(symbol)
                     current_price = float(price_data.get("lastPrice", 0))
+                    entry_price = float(pos.get("avg_price", pos.get("entry_price", current_price)))
+                    pnl_pct = (current_price - entry_price) / entry_price if entry_price else 0
+                    volume = int(price_data.get("accTradeVolume", price_data.get("volume", 0)))
+                    pos["_current_price"] = current_price
+                    pos["_pnl_pct"] = pnl_pct
+                    pos["_volume"] = volume
+                except Exception as e:
+                    logger.error("[trading] Price fetch failed for %s: %s", symbol, e)
+                    pos["_current_price"] = 0
+                    pos["_pnl_pct"] = -999
+                    pos["_volume"] = 0
+
+                if not OVERNIGHT_HOLD_ENABLED:
+                    sell_targets.append(pos)
+                    continue
+
+                pnl_pct = pos["_pnl_pct"]
+                volume = pos["_volume"]
+
+                if pnl_pct <= OVERNIGHT_SELL_LOSS_PCT:
+                    sell_targets.append(pos)
+                    logger.info("[trading] Overnight SELL %s: loss %.2f%% <= %.1f%%",
+                                symbol, pnl_pct * 100, OVERNIGHT_SELL_LOSS_PCT * 100)
+                elif pnl_pct >= OVERNIGHT_SELL_PROFIT_PCT:
+                    sell_targets.append(pos)
+                    logger.info("[trading] Overnight SELL %s: profit %.2f%% >= %.1f%% (take profit)",
+                                symbol, pnl_pct * 100, OVERNIGHT_SELL_PROFIT_PCT * 100)
+                elif volume > 0 and volume < OVERNIGHT_MIN_VOLUME:
+                    sell_targets.append(pos)
+                    logger.info("[trading] Overnight SELL %s: low volume %d < %d",
+                                symbol, volume, OVERNIGHT_MIN_VOLUME)
+                else:
+                    hold_candidates.append(pos)
+
+            hold_candidates.sort(key=lambda p: abs(p["_pnl_pct"]))
+            for i, pos in enumerate(hold_candidates):
+                if i < OVERNIGHT_HOLD_MAX:
+                    overnight_held.append(pos)
+                    logger.info("[trading] Overnight HOLD %s: pnl %.2f%% (hold #%d/%d)",
+                                pos["symbol"], pos["_pnl_pct"] * 100, i + 1, OVERNIGHT_HOLD_MAX)
+                else:
+                    sell_targets.append(pos)
+                    logger.info("[trading] Overnight SELL %s: pnl %.2f%% (over max hold %d)",
+                                pos["symbol"], pos["_pnl_pct"] * 100, OVERNIGHT_HOLD_MAX)
+
+            for pos in sell_targets:
+                symbol = pos["symbol"]
+                quantity = pos["quantity"]
+                current_price = pos.get("_current_price", 0)
+                try:
+                    if current_price <= 0:
+                        price_data = client.get_price(symbol)
+                        current_price = float(price_data.get("lastPrice", 0))
                     sold = executor.execute_sell(symbol, quantity, current_price, "closing_sell")
                     if not sold:
                         logger.warning("[trading] Closing sell failed for %s, retrying...", symbol)
@@ -459,9 +562,11 @@ class TradingAgent(BaseAgent):
                     logger.error("[trading] Closing sell failed for %s: %s", symbol, e)
                     failed.append(symbol)
 
-        sold_count = len(day_positions) - len(failed)
-        logger.info("[trading] Closing sell: %d sold, %d long-term kept", sold_count, len(long_positions))
-        notifier.notify_force_close(sold_count, failed if failed else None)
+        sold_count = len(day_positions) - len(failed) - len(overnight_held)
+        held_symbols = [p["symbol"] for p in overnight_held]
+        logger.info("[trading] Closing sell: %d sold, %d overnight held %s, %d long-term kept",
+                    sold_count, len(overnight_held), held_symbols, len(long_positions))
+        notifier.notify_force_close(sold_count, failed if failed else None, overnight_held=held_symbols)
 
     # ── post-market ───────────────────────────────────────
 
