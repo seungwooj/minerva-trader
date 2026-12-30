@@ -40,9 +40,96 @@ def api_today():
     return jsonify(db.get_daily_summary())
 
 
+@app.route("/api/summary")
+@_safe
+def api_summary():
+    """Period summary: ?date=YYYY-MM-DD or ?from=...&to=..."""
+    date_param = request.args.get("date")
+    from_param = request.args.get("from")
+    to_param = request.args.get("to")
+
+    if date_param:
+        return jsonify(db.get_daily_summary(date_param))
+
+    if from_param:
+        to_date = to_param or __import__("datetime").date.today().isoformat()
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT * FROM trade_details WHERE trade_date >= ? AND trade_date <= ?",
+            (from_param, to_date),
+        ).fetchall()
+        conn.close()
+        if not rows:
+            return jsonify({"from": from_param, "to": to_date, "total": 0, "wins": 0, "losses": 0, "net_pnl": 0, "win_rate": 0})
+        trades = [dict(r) for r in rows]
+        wins = [t for t in trades if t["pnl"] > 0]
+        losses = [t for t in trades if t["pnl"] <= 0]
+        net_pnl = sum(t["pnl"] for t in trades)
+        return jsonify({
+            "from": from_param,
+            "to": to_date,
+            "total": len(trades),
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate": len(wins) / len(trades) if trades else 0,
+            "net_pnl": net_pnl,
+            "net_pnl_pct": sum(t["pnl_pct"] for t in trades) / len(trades) if trades else 0,
+        })
+
+    return jsonify(db.get_daily_summary())
+
+
+@app.route("/api/trade-dates")
+@_safe
+def api_trade_dates():
+    """List all dates that have trades."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT trade_date, COUNT(*) as count FROM trade_details GROUP BY trade_date ORDER BY trade_date DESC"
+    ).fetchall()
+    conn.close()
+    return jsonify([{"date": r["trade_date"], "count": r["count"]} for r in rows])
+
+
 @app.route("/api/trades")
 @_safe
 def api_trades():
+    date_param = request.args.get("date")
+    from_param = request.args.get("from")
+    to_param = request.args.get("to")
+    page = int(request.args.get("page", 1))
+    per_page = int(request.args.get("per_page", 20))
+    strategy = request.args.get("strategy")
+
+    if date_param or from_param:
+        conn = get_conn()
+        if date_param:
+            query = "SELECT * FROM trade_details WHERE trade_date = ?"
+            params = [date_param]
+        else:
+            to_date = to_param or date_param or __import__("datetime").date.today().isoformat()
+            query = "SELECT * FROM trade_details WHERE trade_date >= ? AND trade_date <= ?"
+            params = [from_param, to_date]
+
+        if strategy:
+            query += " AND strategy_signals LIKE ?"
+            params.append(f'%"{strategy}"%')
+
+        count_query = query.replace("SELECT *", "SELECT COUNT(*)")
+        total = conn.execute(count_query, params).fetchone()[0]
+
+        query += " ORDER BY exit_time DESC LIMIT ? OFFSET ?"
+        params.extend([per_page, (page - 1) * per_page])
+        rows = conn.execute(query, params).fetchall()
+        conn.close()
+        return jsonify({
+            "trades": [dict(r) for r in rows],
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "total_pages": (total + per_page - 1) // per_page,
+        })
+
     return jsonify(db.get_today_trades())
 
 

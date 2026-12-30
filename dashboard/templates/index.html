@@ -11,109 +11,157 @@
         <h1>Minerva Trader</h1>
         <span id="clock"></span>
         <span id="market-status" class="badge">--</span>
-        <a href="/daily-review" style="margin-left:auto;color:var(--blue);text-decoration:none;font-size:0.85rem;">Daily Review</a>
     </header>
 
-    <div class="grid">
-        <!-- 오늘 요약 -->
+    <nav class="tabs">
+        <button class="tab active" data-tab="overview">Overview</button>
+        <button class="tab" data-tab="trades">Trading History</button>
+        <button class="tab" data-tab="strategies">Strategies</button>
+        <button class="tab" data-tab="review">Daily Review</button>
+    </nav>
+
+    <!-- ===== Overview Tab ===== -->
+    <div id="tab-overview" class="tab-content active">
+        <div class="grid">
+            <div class="card summary-card">
+                <h2>Today's Summary</h2>
+                <div class="stats-row">
+                    <div class="stat">
+                        <span class="stat-label">Trades</span>
+                        <span class="stat-value" id="total-trades">0</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Win Rate</span>
+                        <span class="stat-value" id="win-rate">0%</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Net P&L</span>
+                        <span class="stat-value" id="net-pnl">$0.00</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">W / L</span>
+                        <span class="stat-value" id="win-loss">0 / 0</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2>Open Positions</h2>
+                <table id="positions-table">
+                    <thead><tr>
+                        <th>Symbol</th><th>Qty</th><th>Entry</th><th>P&L %</th><th>Strategy</th>
+                    </tr></thead>
+                    <tbody></tbody>
+                </table>
+                <p id="no-positions" class="muted">No open positions</p>
+            </div>
+
+            <div class="card wide">
+                <h2>P&L History (30 days)</h2>
+                <canvas id="pnl-chart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===== Trading History Tab ===== -->
+    <div id="tab-trades" class="tab-content">
+        <div class="filter-bar">
+            <div class="filter-group">
+                <button class="filter-btn active" data-mode="single">Date</button>
+                <button class="filter-btn" data-mode="range">Range</button>
+            </div>
+            <div id="date-single" class="date-picker-group">
+                <input type="date" id="trade-date" class="date-input">
+            </div>
+            <div id="date-range" class="date-picker-group" style="display:none">
+                <input type="date" id="trade-from" class="date-input">
+                <span class="date-sep">~</span>
+                <input type="date" id="trade-to" class="date-input">
+            </div>
+            <select id="strategy-filter" class="strategy-select">
+                <option value="">All strategies</option>
+                <option value="vwap_reversion">VWAP Reversion</option>
+                <option value="volume_momentum">Volume Momentum</option>
+                <option value="orb_breakout">ORB Breakout</option>
+                <option value="ema_crossover">EMA Crossover</option>
+                <option value="rsi_momentum">RSI Momentum</option>
+            </select>
+        </div>
+
         <div class="card summary-card">
-            <h2>Today's Summary</h2>
             <div class="stats-row">
                 <div class="stat">
                     <span class="stat-label">Trades</span>
-                    <span class="stat-value" id="total-trades">0</span>
+                    <span class="stat-value" id="hist-total">0</span>
                 </div>
                 <div class="stat">
                     <span class="stat-label">Win Rate</span>
-                    <span class="stat-value" id="win-rate">0%</span>
+                    <span class="stat-value" id="hist-winrate">0%</span>
                 </div>
                 <div class="stat">
                     <span class="stat-label">Net P&L</span>
-                    <span class="stat-value" id="net-pnl">$0.00</span>
+                    <span class="stat-value" id="hist-pnl">$0.00</span>
                 </div>
                 <div class="stat">
                     <span class="stat-label">W / L</span>
-                    <span class="stat-value" id="win-loss">0 / 0</span>
+                    <span class="stat-value" id="hist-wl">0 / 0</span>
                 </div>
             </div>
         </div>
 
-        <!-- 보유 포지션 -->
-        <div class="card">
-            <h2>Open Positions</h2>
-            <table id="positions-table">
-                <thead>
-                    <tr>
-                        <th>Symbol</th>
-                        <th>Qty</th>
-                        <th>Entry</th>
-                        <th>P&L %</th>
-                        <th>Strategy</th>
-                    </tr>
-                </thead>
+        <div class="card wide">
+            <table id="hist-trades-table">
+                <thead><tr>
+                    <th>Symbol</th><th>Entry</th><th>Exit</th><th>Qty</th>
+                    <th>P&L</th><th>P&L %</th><th>Hold</th><th>Reason</th><th>Strategy</th>
+                </tr></thead>
                 <tbody></tbody>
             </table>
-            <p id="no-positions" class="muted">No open positions</p>
+            <p id="hist-no-trades" class="muted">No trades found</p>
+            <div id="pagination" class="pagination"></div>
         </div>
+    </div>
 
-        <!-- P&L 차트 -->
+    <!-- ===== Strategies Tab ===== -->
+    <div id="tab-strategies" class="tab-content">
+        <div class="grid">
+            <div class="card">
+                <h2>Strategy Weights</h2>
+                <div id="weights-container"></div>
+            </div>
+            <div class="card">
+                <h2>Strategy Performance (5d)</h2>
+                <table id="strategy-table">
+                    <thead><tr>
+                        <th>Strategy</th><th>Win Rate</th><th>Avg P&L</th><th>Trades</th>
+                    </tr></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            <div class="card wide">
+                <h2>Analyst Reports</h2>
+                <div id="analyst-reports"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===== Daily Review Tab ===== -->
+    <div id="tab-review" class="tab-content">
+        <div class="filter-bar">
+            <select id="review-date-select" class="date-input" style="min-width:160px"></select>
+        </div>
         <div class="card wide">
-            <h2>P&L History (30 days)</h2>
-            <canvas id="pnl-chart"></canvas>
+            <div id="review-content" class="review-markdown"></div>
+            <p id="review-empty" class="muted">No review available</p>
         </div>
-
-        <!-- 오늘 거래 내역 -->
-        <div class="card wide">
-            <h2>Today's Trades</h2>
-            <table id="trades-table">
-                <thead>
-                    <tr>
-                        <th>Symbol</th>
-                        <th>Entry</th>
-                        <th>Exit</th>
-                        <th>Qty</th>
-                        <th>P&L</th>
-                        <th>P&L %</th>
-                        <th>Hold</th>
-                        <th>Reason</th>
-                        <th>Strategy</th>
-                    </tr>
-                </thead>
-                <tbody></tbody>
-            </table>
-            <p id="no-trades" class="muted">No trades today</p>
-        </div>
-
-        <!-- 전략 가중치 -->
-        <div class="card">
-            <h2>Strategy Weights</h2>
-            <div id="weights-container"></div>
-        </div>
-
-        <!-- 전략 성과 -->
-        <div class="card">
-            <h2>Strategy Performance (5d)</h2>
-            <table id="strategy-table">
-                <thead>
-                    <tr>
-                        <th>Strategy</th>
-                        <th>Win Rate</th>
-                        <th>Avg P&L</th>
-                        <th>Trades</th>
-                    </tr>
-                </thead>
-                <tbody></tbody>
-            </table>
-        </div>
-
-        <!-- Analyst Reports -->
-        <div class="card wide">
-            <h2>Analyst Reports</h2>
-            <div id="analyst-reports"></div>
+        <div id="review-actions-container" class="card wide" style="display:none">
+            <h2>Action Items</h2>
+            <div id="review-actions-list"></div>
         </div>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
     <script src="/static/js/dashboard.js"></script>
 </body>
 </html>
