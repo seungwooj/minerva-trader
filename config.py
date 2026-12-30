@@ -42,6 +42,7 @@ LONG_TERM_STOP_LOSS_PCT = -0.03   # -3% 손절
 LONG_TERM_TRAILING_STOP_PCT = -0.05  # 고점 대비 -5%
 LONG_TERM_TRAILING_ACTIVATE_PCT = 0.05  # +5% 이상 올라야 트레일링 활성화
 MIN_HOLD_SEC = 300  # 최소 보유 시간 5분
+MIN_SELL_PROFIT_PCT = 0.02  # 전략 SELL 시그널 시 최소 수익률 2% 이상이어야 매도 (이하면 보유)
 COOLDOWN_SAME_SYMBOL_SEC = 600  # 매도 후 같은 종목 10분간 매수 금지
 MAX_TRADES_PER_SYMBOL_PER_DAY = 2  # 종목당 일일 최대 매수 2회
 MAX_TRADES_PER_STRATEGY_PER_DAY = 15  # 전략당 일일 최대 거래 (rsi 과매매 방지)
