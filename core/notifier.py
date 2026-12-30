@@ -212,19 +212,24 @@ class Notifier:
         self._send_slack(text)
 
     def notify_force_close(self, sold: int, failed: list[str] | None = None,
-                           realized_pnl: float = 0):
+                           realized_pnl: float = 0, overnight_held: list[str] | None = None):
+        parts = []
         if failed:
-            text = (
+            parts.append(
                 f":clock3: *마감 청산* | {sold}개 성공, {len(failed)}개 실패"
                 f" ({', '.join(failed)})\n"
                 f":point_right: 수동 매도 필요: {DASHBOARD_EXTERNAL_URL}"
             )
         else:
-            text = (
+            parts.append(
                 f":white_check_mark: *마감 청산 완료* | {sold}개 포지션 정리"
                 f" | 실현 P&L: ${realized_pnl:+.2f}"
             )
-        self._send_slack(text)
+        if overnight_held:
+            parts.append(
+                f":crescent_moon: *오버나잇 보유* | {len(overnight_held)}개: {', '.join(overnight_held)}"
+            )
+        self._send_slack("\n".join(parts))
 
     # ── public: 리포트 (INFO) ─────────────────────────────
 

@@ -35,6 +35,13 @@ TRAILING_STOP_PCT = -0.015        # 고점 대비 -1.5% 하락 시 매도 (당�
 TRAILING_ACTIVATE_PCT = 0.02      # +2% 이상 올라야 트레일링 활성화
 FORCE_CLOSE_MINUTES_BEFORE = 70  # 장 종료 70분 전 강제 청산 (소수점 매도 마감 05:00 전)
 
+# 오버나잇 선별적 보유
+OVERNIGHT_HOLD_ENABLED = True
+OVERNIGHT_HOLD_MAX = 4           # 오버나잇 최대 보유 종목 수
+OVERNIGHT_SELL_LOSS_PCT = -0.01  # 이 이하 손실은 매도 (stop-loss 동일)
+OVERNIGHT_SELL_PROFIT_PCT = 0.02 # 이 이상 수익은 매도 (이익 확정)
+OVERNIGHT_MIN_VOLUME = 5_000_000 # 일 거래량 최소 기준 (유동성 확보)
+
 # 장기 전략 설정 (EMA Crossover, Volume Momentum — closing sell 제외)
 # LONG_TERM_STRATEGIES = {"ema_crossover", "volume_momentum"}  # TODO: 장기 전략 활성화 시 주석 해제
 LONG_TERM_STRATEGIES = set()  # 오늘은 당일 전략만 운영
