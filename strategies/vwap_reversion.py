@@ -1,3 +1,8 @@
+"""VWAP 평균회귀 전략.
+
+가격이 VWAP에서 N 표준편차 이상 이탈하면 회귀를 기대하고 진입.
+ADX 필터로 강한 추세장에서는 진입을 회피한다.
+"""
 from __future__ import annotations
 import numpy as np
 import logging
@@ -12,7 +17,7 @@ _SKIP_LAST_CANDLES = 45    # skip last 45 min (institutional flows)
 _SESSION_LENGTH = 390       # 6.5 h in minutes
 
 _ADX_PERIOD = 14
-_ADX_TREND_THRESHOLD = 25.0  # ADX above this → strong trend, skip reversion
+_ADX_TREND_THRESHOLD = 35.0  # ADX above this → strong trend, skip reversion (25→35 완화)
 
 
 def _calc_adx(highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, period: int = _ADX_PERIOD) -> float:

@@ -1,3 +1,8 @@
+"""시가범위 돌파(ORB) 전략.
+
+장 시작 후 첫 N분의 고가/저가를 기록, 이후 돌파 시 매수.
+트레일링 스탑으로 익절.
+"""
 from __future__ import annotations
 import numpy as np
 import logging

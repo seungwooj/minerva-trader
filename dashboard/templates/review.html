@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minerva - Review Proposal</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <style>
+        .review-container { max-width: 600px; margin: 0 auto; }
+        .proposal-card {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 24px;
+            margin-bottom: 16px;
+        }
+        .weight-change {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--border);
+        }
+        .weight-change:last-child { border-bottom: none; }
+        .weight-change .name { font-weight: 600; flex: 1; }
+        .weight-change .arrow { margin: 0 12px; color: var(--text-muted); }
+        .weight-change .old { color: var(--text-muted); }
+        .weight-change .new { font-weight: 700; }
+        .weight-change .new.up { color: var(--green); }
+        .weight-change .new.down { color: var(--red); }
+        .btn-row {
+            display: flex;
+            gap: 12px;
+            margin-top: 24px;
+        }
+        .btn {
+            flex: 1;
+            padding: 16px;
+            border: none;
+            border-radius: 10px;
+            font-size: 1.1rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        .btn:active { opacity: 0.7; }
+        .btn-approve { background: var(--green); color: #000; }
+        .btn-reject { background: var(--red); color: #fff; }
+        .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+        .result-msg {
+            text-align: center;
+            padding: 20px;
+            font-size: 1.2rem;
+            font-weight: 700;
+            border-radius: 10px;
+            margin-top: 16px;
+        }
+        .result-msg.approved { background: #22c55e22; color: var(--green); }
+        .result-msg.rejected { background: #ef444422; color: var(--red); }
+        .analyst-section {
+            margin-top: 16px;
+            padding: 16px;
+            background: #1e2130;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            line-height: 1.6;
+            white-space: pre-wrap;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        .no-proposal {
+            text-align: center;
+            padding: 60px 20px;
+            color: var(--text-muted);
+            font-size: 1.1rem;
+        }
+        .back-link {
+            display: inline-block;
+            margin-bottom: 16px;
+            color: var(--blue);
+            text-decoration: none;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+    <div class="review-container">
+        <a href="/" class="back-link">&larr; Dashboard</a>
+        <h1 style="margin-bottom: 24px;">Strategy Review</h1>
+
+        <div id="content">
+            <p class="muted">Loading...</p>
+        </div>
+    </div>
+
+    <script>
+    async function loadProposal() {
+        const resp = await fetch('/api/proposal');
+        const data = await resp.json();
+        const el = document.getElementById('content');
+
+        if (data.status === 'none') {
+            el.innerHTML = '<div class="no-proposal">현재 대기 중인 제안이 없습니다.</div>';
+            return;
+        }
+
+        const current = data.current_weights;
+        const proposed = data.proposed_weights;
+
+        let changesHTML = '';
+        for (const [name, pw] of Object.entries(proposed)) {
+            const cw = current[name] || 0;
+            const diff = pw - cw;
+            const cls = diff > 0.001 ? 'up' : diff < -0.001 ? 'down' : '';
+            changesHTML += `
+                <div class="weight-change">
+                    <span class="name">${name.replace(/_/g, ' ')}</span>
+                    <span class="old">${(cw * 100).toFixed(0)}%</span>
+                    <span class="arrow">&rarr;</span>
+                    <span class="new ${cls}">${(pw * 100).toFixed(0)}%</span>
+                </div>`;
+        }
+
+        const analystHTML = data.analyst_report
+            ? `<div class="proposal-card">
+                <h2>Analyst Report</h2>
+                <div class="analyst-section">${data.analyst_report.replace(/</g, '&lt;')}</div>
+               </div>`
+            : '';
+
+        el.innerHTML = `
+            <div class="proposal-card">
+                <h2>Weight Change Proposal</h2>
+                <p style="color:var(--text-muted);font-size:0.85rem;margin-bottom:12px">${data.proposal_date}</p>
+                ${changesHTML}
+                <div class="btn-row">
+                    <button class="btn btn-approve" onclick="resolve(${data.id}, 'approve')">승인</button>
+                    <button class="btn btn-reject" onclick="resolve(${data.id}, 'reject')">거부</button>
+                </div>
+                <div id="result"></div>
+            </div>
+            ${analystHTML}`;
+    }
+
+    async function resolve(id, action) {
+        document.querySelectorAll('.btn').forEach(b => b.disabled = true);
+        const resp = await fetch(`/api/proposal/${id}/${action}`, { method: 'POST' });
+        const data = await resp.json();
+        const el = document.getElementById('result');
+        if (data.result === 'approved') {
+            el.innerHTML = '<div class="result-msg approved">승인 완료 — 가중치가 적용되었습니다</div>';
+        } else if (data.result === 'rejected') {
+            el.innerHTML = '<div class="result-msg rejected">거부됨 — 현행 가중치를 유지합니다</div>';
+        }
+    }
+
+    loadProposal();
+    </script>
+</body>
+</html>

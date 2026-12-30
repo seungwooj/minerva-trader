@@ -1,11 +1,23 @@
+# Credentials
 .env
+
+# Database
 *.db
 *.db-shm
 *.db-wal
 *.db-journal
+
+# Python
 __pycache__/
 *.pyc
-logs/*.log
 .venv/
+
+# Runtime data
+data/*.pid
 data/weights.json
 data/strategy_state.json
+logs/
+reviews/
+
+# OS
+.DS_Store

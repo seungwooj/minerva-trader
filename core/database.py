@@ -1,3 +1,7 @@
+"""SQLite 데이터베이스.
+
+포지션, 거래 내역, 전략 가중치, 가중치 제안 등을 WAL 모드로 저장.
+"""
 from __future__ import annotations
 
 import sqlite3
@@ -36,7 +40,9 @@ def init_db():
             avg_entry_price REAL NOT NULL,
             entry_time TEXT NOT NULL,
             strategy_signals TEXT,
-            unrealized_pnl_pct REAL DEFAULT 0
+            unrealized_pnl_pct REAL DEFAULT 0,
+            high_water_price REAL DEFAULT 0,
+            strategy TEXT DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS daily_pnl (
@@ -96,10 +102,41 @@ def init_db():
             created_at TEXT DEFAULT (datetime('now'))
         );
 
+        CREATE TABLE IF NOT EXISTS weight_proposals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            proposal_date TEXT NOT NULL,
+            current_weights TEXT NOT NULL,
+            proposed_weights TEXT NOT NULL,
+            reason TEXT,
+            analyst_report TEXT,
+            status TEXT DEFAULT 'pending',
+            created_at TEXT DEFAULT (datetime('now')),
+            resolved_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS review_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            review_date TEXT NOT NULL,
+            action_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            priority TEXT DEFAULT 'medium',
+            status TEXT DEFAULT 'pending',
+            created_at TEXT DEFAULT (datetime('now')),
+            resolved_at TEXT,
+            UNIQUE(review_date, action_key)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_trades_date ON trades(trade_date);
         CREATE INDEX IF NOT EXISTS idx_trade_details_date ON trade_details(trade_date);
         CREATE INDEX IF NOT EXISTS idx_strategy_perf_date ON strategy_performance(trade_date);
     """)
+    # migrate: add columns if missing
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(positions)").fetchall()}
+    if "high_water_price" not in cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN high_water_price REAL DEFAULT 0")
+    if "strategy" not in cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN strategy TEXT DEFAULT ''")
     conn.commit()
     conn.close()
 
@@ -108,7 +145,7 @@ class TradeDB:
     def __init__(self):
         init_db()
 
-    def record_entry(self, symbol: str, quantity: int, price: float, strategies: list[str]):
+    def record_entry(self, symbol: str, quantity: int, price: float, strategies: list[str], strategy: str = ""):
         conn = get_conn()
         today = date.today().isoformat()
         signals_json = json.dumps(strategies)
@@ -117,8 +154,8 @@ class TradeDB:
             (today, symbol, quantity, price, signals_json),
         )
         conn.execute(
-            "INSERT OR REPLACE INTO positions (symbol, quantity, avg_entry_price, entry_time, strategy_signals) VALUES (?, ?, ?, ?, ?)",
-            (symbol, quantity, price, datetime.now().isoformat(), signals_json),
+            "INSERT OR REPLACE INTO positions (symbol, quantity, avg_entry_price, entry_time, strategy_signals, high_water_price, strategy) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (symbol, quantity, price, datetime.now().isoformat(), signals_json, price, strategy),
         )
         conn.commit()
         conn.close()
@@ -146,6 +183,12 @@ class TradeDB:
             (today, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, pos["strategy_signals"], reason, pos["entry_time"], datetime.now().isoformat()),
         )
         conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
+        conn.commit()
+        conn.close()
+
+    def update_high_water(self, symbol: str, price: float):
+        conn = get_conn()
+        conn.execute("UPDATE positions SET high_water_price = ? WHERE symbol = ?", (price, symbol))
         conn.commit()
         conn.close()
 
@@ -237,6 +280,62 @@ class TradeDB:
         conn.execute(
             "INSERT INTO analyst_reports (report_date, analysis, recommendations, applied_changes) VALUES (?, ?, ?, ?)",
             (date.today().isoformat(), report, recommendations, applied),
+        )
+        conn.commit()
+        conn.close()
+
+    def save_weight_proposal(self, current: dict, proposed: dict, reason: str, analyst_report: str) -> int:
+        conn = get_conn()
+        cur = conn.execute(
+            "INSERT INTO weight_proposals (proposal_date, current_weights, proposed_weights, reason, analyst_report) VALUES (?, ?, ?, ?, ?)",
+            (date.today().isoformat(), json.dumps(current), json.dumps(proposed), reason, analyst_report),
+        )
+        pid = cur.lastrowid
+        conn.commit()
+        conn.close()
+        return pid
+
+    def get_pending_proposal(self) -> dict | None:
+        conn = get_conn()
+        row = conn.execute(
+            "SELECT * FROM weight_proposals WHERE status = 'pending' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    def resolve_proposal(self, proposal_id: int, status: str):
+        conn = get_conn()
+        conn.execute(
+            "UPDATE weight_proposals SET status = ?, resolved_at = ? WHERE id = ?",
+            (status, datetime.now().isoformat(), proposal_id),
+        )
+        conn.commit()
+        conn.close()
+
+    def save_review_actions(self, review_date: str, actions: list[dict]):
+        conn = get_conn()
+        for a in actions:
+            conn.execute(
+                "INSERT OR REPLACE INTO review_actions (review_date, action_key, title, description, priority) VALUES (?, ?, ?, ?, ?)",
+                (review_date, a["key"], a["title"], a.get("description", ""), a.get("priority", "medium")),
+            )
+        conn.commit()
+        conn.close()
+
+    def get_review_actions(self, review_date: str) -> list[dict]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT * FROM review_actions WHERE review_date = ? ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END",
+            (review_date,),
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def resolve_review_action(self, action_id: int, status: str):
+        conn = get_conn()
+        conn.execute(
+            "UPDATE review_actions SET status = ?, resolved_at = ? WHERE id = ?",
+            (status, datetime.now().isoformat(), action_id),
         )
         conn.commit()
         conn.close()

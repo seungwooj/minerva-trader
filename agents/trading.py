@@ -1,0 +1,541 @@
+"""핵심 거래 에이전트.
+
+시장 개장 대기(캘린더 API 1회 → time 기반 sleep) → 30초 주기 스캔/매수/매도
+→ 마감 70분 전 청산 → 포스트마켓(리뷰/통계) → 다음 거래일 대기 반복.
+모든 주문은 단일 스레드에서 순차 실행된다.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timezone
+
+from agents.base import BaseAgent
+
+logger = logging.getLogger(__name__)
+
+
+class TradingAgent(BaseAgent):
+    """거래 루프를 담당하는 핵심 에이전트.
+
+    시장 개장 대기 → 스캔/매수/매도 → 마감 청산 → 포스트마켓 → 반복.
+    """
+
+    def __init__(self, context: dict):
+        super().__init__("trading", context)
+        self._scan_count = 0
+        self._first_scan_notified = False
+        self._last_heartbeat = 0.0
+        self._orb_set = False
+        self._regular_market_start = ""
+        self._regular_market_end = None
+        self._closing_sold = False
+
+    def run(self):
+        from config import DISABLED_STRATEGIES
+
+        client = self.context["client"]
+        notifier = self.context["notifier"]
+
+        logger.info("[trading] Agent started — entering market open wait")
+
+        while self.is_running:
+            self._wait_for_market_open()
+            if not self.is_running:
+                break
+            self._trading_loop()
+
+    # ── market open detection ─────────────────────────────
+
+    def _wait_for_market_open(self):
+        from config import DISABLED_STRATEGIES
+
+        client = self.context["client"]
+        notifier = self.context["notifier"]
+        strategies = self.context["strategies"]
+
+        logger.info("[trading] Waiting for US market to open...")
+
+        # 1) 캘린더 API 한 번만 호출해서 개장/폐장 시각 확정
+        market_open_dt = None
+        market_close_dt = None
+        try:
+            cal = client.get_us_market_calendar()
+            now = datetime.now(timezone.utc)
+
+            # today 또는 previousBusinessDay 중 현재 열려있는 세션 찾기
+            for key in ("today", "previousBusinessDay"):
+                rm = cal.get(key, {}).get("regularMarket")
+                if not rm:
+                    continue
+                start = datetime.fromisoformat(rm["startTime"])
+                end = datetime.fromisoformat(rm["endTime"])
+                if start <= now.astimezone(start.tzinfo) <= end:
+                    self._regular_market_start = rm["startTime"]
+                    self._regular_market_end = end
+                    self._closing_sold = False
+                    self._update_status(market_open=True)
+                    logger.info("[trading] Market is already OPEN (closes %s)", end)
+                    end_str = end.strftime("%H:%M KST")
+                    notifier.notify_trading_start(end_str, 100)
+                    self.emit("market_open")
+                    self._update_exchange_rate()
+                    return
+
+            # 아직 안 열렸으면 다음 개장 시각 결정
+            today_rm = cal["today"]["regularMarket"]
+            end_time = datetime.fromisoformat(today_rm["endTime"])
+            if now.astimezone(end_time.tzinfo) < end_time:
+                market_open_dt = datetime.fromisoformat(today_rm["startTime"])
+                market_close_dt = end_time
+            else:
+                next_rm = cal["nextBusinessDay"]["regularMarket"]
+                market_open_dt = datetime.fromisoformat(next_rm["startTime"])
+                market_close_dt = datetime.fromisoformat(next_rm["endTime"])
+
+            logger.info("[trading] Next market open: %s", market_open_dt.isoformat())
+        except Exception as e:
+            logger.error("[trading] Failed to get market calendar: %s", e)
+
+        if not market_open_dt:
+            self._sleep(600)
+            return
+
+        # 2) 장 준비 알림
+        active = [s.name for s in strategies]
+        notifier.notify_market_ready(active, DISABLED_STRATEGIES)
+
+        # 3) 개장 시각까지 sleep (API 호출 없음)
+        now = datetime.now(timezone.utc).astimezone(market_open_dt.tzinfo)
+        wait_sec = (market_open_dt - now).total_seconds()
+        if wait_sec > 0:
+            logger.info("[trading] Sleeping %d min until market open", int(wait_sec) // 60)
+            while wait_sec > 0 and self.is_running:
+                chunk = min(wait_sec, 60)
+                self._sleep(chunk)
+                wait_sec -= chunk
+
+        if not self.is_running:
+            return
+
+        # 4) 개장 시각 도달 → 바로 거래 시작 (API 폴링 없음)
+        self._regular_market_start = market_open_dt.isoformat()
+        self._regular_market_end = market_close_dt
+        self._closing_sold = False
+        self._update_status(market_open=True)
+        logger.info("[trading] Market OPEN (closes %s)", market_close_dt)
+        end_str = market_close_dt.strftime("%H:%M KST")
+        notifier.notify_trading_start(end_str, 100)
+        self.emit("market_open")
+        self._update_exchange_rate()
+
+    # ── main loop ─────────────────────────────────────────
+
+    def _trading_loop(self):
+        from config import (
+            SCAN_INTERVAL_SEC, FORCE_CLOSE_MINUTES_BEFORE,
+            WARMUP_MINUTES, DISABLED_STRATEGIES,
+        )
+
+        client = self.context["client"]
+        notifier = self.context["notifier"]
+        health = self.context["health"]
+        scanner = self.context["scanner"]
+
+        logger.info("[trading] Entering trading loop (interval: %ds)", SCAN_INTERVAL_SEC)
+        self._scan_count = 0
+        self._first_scan_notified = False
+        self._last_heartbeat = time.monotonic()
+
+        while self.is_running:
+            cycle_start = time.monotonic()
+            try:
+                now = datetime.now(timezone.utc)
+                if self._regular_market_end:
+                    now_local = now.astimezone(self._regular_market_end.tzinfo)
+                    secs_to_close = (self._regular_market_end - now_local).total_seconds()
+
+                    if secs_to_close <= 0:
+                        self._update_status(market_open=False)
+                        logger.info("[trading] Market closed, entering post-market")
+                        self._post_market()
+                        self._orb_set = False
+                        orb = self.context.get("orb")
+                        if orb:
+                            orb.clear_ranges()
+                        break  # 다시 run()으로 돌아가서 market_open 대기
+
+                    close_before_sec = FORCE_CLOSE_MINUTES_BEFORE * 60
+
+                    if secs_to_close <= close_before_sec and not self._closing_sold:
+                        db = self.context["db"]
+                        pos_count = len(db.get_positions())
+                        mins_left = int(secs_to_close / 60)
+                        notifier.notify_closing_warning(pos_count, mins_left)
+                        logger.info("[trading] Market closing in %.0fs — selling day-trade positions", secs_to_close)
+                        self._close_day_trade_positions()
+                        self._closing_sold = True
+
+                self._update_positions_pnl()
+                self._check_positions()
+
+                can_buy = not self._closing_sold
+                if can_buy and self._regular_market_end:
+                    close_before_sec = FORCE_CLOSE_MINUTES_BEFORE * 60
+                    if secs_to_close <= close_before_sec:
+                        can_buy = False
+                if can_buy and self._regular_market_start:
+                    try:
+                        market_start = datetime.fromisoformat(self._regular_market_start)
+                        mins_since_open = (now.astimezone(market_start.tzinfo) - market_start).total_seconds() / 60
+                        if mins_since_open < WARMUP_MINUTES:
+                            can_buy = False
+                            if self._scan_count % 10 == 0:
+                                logger.info("[trading] Warmup: %.0f min (need %d)", mins_since_open, WARMUP_MINUTES)
+                    except Exception:
+                        pass
+
+                if can_buy:
+                    self._scan_and_trade()
+
+                health.record_cycle_ok()
+            except Exception as e:
+                logger.error("[trading] Loop error: %s", e)
+                self._update_status(last_error=str(e))
+                health.record_error("loop", str(e))
+                notifier.notify_error(f"Loop error: {e}", batch=False)
+
+            if self._scan_count % 10 == 0:
+                health_result = health.check_health()
+                self._update_status(health=health_result["status"])
+                if "refresh_token" in health_result.get("actions", []):
+                    logger.info("[trading] Health: auto-refreshing token")
+                    try:
+                        client._token = ""
+                        client._token_expires_at = 0
+                        client._ensure_token()
+                        health.reset_alert("api_fail_10")
+                    except Exception:
+                        pass
+
+            self._scan_count += 1
+            elapsed_ms = (time.monotonic() - cycle_start) * 1000
+            self._update_status(cycle_ms=round(elapsed_ms), last_scan_at=datetime.now().isoformat())
+            logger.debug("[trading] Cycle done in %dms", elapsed_ms)
+
+            if not self._first_scan_notified and scanner.watchlist:
+                self._first_scan_notified = True
+                symbols = scanner.get_symbols()
+                logger.info("[trading] First scan — watching %d stocks, top: %s",
+                           len(symbols), ", ".join(symbols[:5]))
+
+            now_mono = time.monotonic()
+            if now_mono - self._last_heartbeat >= 3600:
+                self._last_heartbeat = now_mono
+                db = self.context["db"]
+                positions = db.get_positions()
+                daily_pnl = sum(p.get("unrealized_pnl_pct", 0) * p.get("avg_entry_price", 0) * p.get("quantity", 0)
+                               for p in positions)
+                pos_data = [{"symbol": p["symbol"], "pnl_pct": p.get("unrealized_pnl_pct", 0)} for p in positions]
+                notifier.notify_heartbeat(self._scan_count, pos_data, daily_pnl)
+
+            sleep_sec = max(0, SCAN_INTERVAL_SEC - elapsed_ms / 1000)
+            self._sleep(sleep_sec)
+
+    # ── scan & trade ──────────────────────────────────────
+
+    def _scan_and_trade(self):
+        from config import DISABLED_STRATEGIES
+
+        scanner = self.context["scanner"]
+        client = self.context["client"]
+        executor = self.context["executor"]
+        aggregator = self.context["aggregator"]
+        strategies = self.context["strategies"]
+        health = self.context["health"]
+        orb = self.context.get("orb")
+
+        watchlist = scanner.scan()
+        if not watchlist:
+            return
+
+        reg_start = self._regular_market_start or ""
+
+        for stock in watchlist[:20]:
+            if not self.is_running:
+                break
+            symbol = stock["symbol"]
+            try:
+                candles = client.get_candles(symbol, interval="1m", count=60)
+                if not candles:
+                    continue
+
+                if reg_start:
+                    candles = [c for c in candles if c["timestamp"] >= reg_start]
+                    if len(candles) < 5:
+                        continue
+
+                current_price = float(candles[-1]["close"])
+
+                if not self._orb_set and orb:
+                    orb.calc_opening_range(symbol, candles)
+
+                signals = [s.evaluate(symbol, candles, current_price) for s in strategies if s.name not in DISABLED_STRATEGIES]
+                result = aggregator.aggregate(signals)
+
+                non_hold = [s for s in signals if s.action != "HOLD"]
+                if non_hold:
+                    details = "; ".join(f"{s.strategy}={s.action}({s.confidence:.0%})" for s in non_hold)
+                    logger.info("[trading] Signal %s: %s -> %s | %s", symbol, details, result["action"], result.get("reason", ""))
+
+                if result["action"] == "BUY":
+                    strats = result.get("strategies", [])
+                    primary = max(strats, key=lambda s: aggregator.weights.get(s, 0)) if strats else ""
+                    executor.execute_buy(
+                        symbol, current_price, strats,
+                        result.get("reason", ""),
+                        strategy=primary,
+                    )
+
+            except Exception as e:
+                logger.warning("[trading] Error processing %s: %s", symbol, e)
+                health.record_error("scan", f"{symbol}: {e}")
+
+        if not self._orb_set and watchlist:
+            self._orb_set = True
+            logger.info("[trading] Opening ranges set for %d symbols", len(watchlist[:20]))
+
+    # ── position management ───────────────────────────────
+
+    def _update_positions_pnl(self):
+        from core.database import get_conn
+
+        db = self.context["db"]
+        client = self.context["client"]
+
+        positions = db.get_positions()
+        if not positions:
+            return
+        conn = get_conn()
+        for pos in positions:
+            try:
+                price_data = client.get_price(pos["symbol"])
+                current = float(price_data.get("lastPrice", 0))
+                if current <= 0:
+                    continue
+                pnl_pct = (current - pos["avg_entry_price"]) / pos["avg_entry_price"]
+                conn.execute(
+                    "UPDATE positions SET unrealized_pnl_pct = ? WHERE symbol = ?",
+                    (pnl_pct, pos["symbol"]),
+                )
+            except Exception:
+                continue
+        conn.commit()
+        conn.close()
+
+    def _check_positions(self):
+        from config import (
+            TAKE_PROFIT_PCT, TRAILING_STOP_PCT, TRAILING_ACTIVATE_PCT,
+            STOP_LOSS_PCT, MIN_HOLD_SEC,
+            LONG_TERM_STRATEGIES, LONG_TERM_STOP_LOSS_PCT,
+            LONG_TERM_TRAILING_STOP_PCT, LONG_TERM_TRAILING_ACTIVATE_PCT,
+        )
+
+        db = self.context["db"]
+        client = self.context["client"]
+        executor = self.context["executor"]
+        notifier = self.context["notifier"]
+        health = self.context["health"]
+        strategies = self.context["strategies"]
+
+        positions = db.get_positions()
+        now = datetime.now()
+        for pos in positions:
+            symbol = pos["symbol"]
+            entry_price = pos["avg_entry_price"]
+            quantity = pos["quantity"]
+            strategy = pos.get("strategy", "")
+
+            entry_time = datetime.fromisoformat(pos["entry_time"])
+            hold_secs = (now - entry_time).total_seconds()
+            if hold_secs < MIN_HOLD_SEC:
+                continue
+
+            try:
+                price_data = client.get_price(symbol)
+                current_price = float(price_data.get("lastPrice", 0))
+            except Exception as e:
+                health.record_error("api", f"get_price {symbol}: {e}")
+                continue
+
+            pnl_pct = (current_price - entry_price) / entry_price
+
+            is_long_term = strategy in LONG_TERM_STRATEGIES
+            stop_loss_pct = LONG_TERM_STOP_LOSS_PCT if is_long_term else STOP_LOSS_PCT
+            trailing_pct = LONG_TERM_TRAILING_STOP_PCT if is_long_term else TRAILING_STOP_PCT
+            trailing_activate = LONG_TERM_TRAILING_ACTIVATE_PCT if is_long_term else TRAILING_ACTIVATE_PCT
+
+            if pnl_pct <= stop_loss_pct:
+                sold = executor.execute_sell(symbol, quantity, current_price, f"stop_loss ({pnl_pct*100:.2f}%)")
+                if not sold:
+                    logger.error("[trading] STOP LOSS FAILED for %s (pnl %.2f%%). Retrying...", symbol, pnl_pct * 100)
+                    sold = executor.execute_sell(symbol, quantity, current_price, f"stop_loss_retry ({pnl_pct*100:.2f}%)")
+                    if not sold:
+                        notifier.notify_critical(f"손절 실패 {symbol} ({pnl_pct*100:.1f}%) — 수동 매도 필요!")
+                        health.record_error("stop_loss_fail", f"{symbol}: {pnl_pct*100:.2f}%")
+                self.emit("stop_loss_triggered", {"symbol": symbol, "pnl_pct": pnl_pct})
+                pos_count = len(db.get_positions())
+                notifier.notify_stop_loss(symbol, entry_price, current_price, pnl_pct, pos_count)
+                continue
+
+            tp = TAKE_PROFIT_PCT.get(strategy)
+            if tp is not None:
+                if pnl_pct >= tp:
+                    executor.execute_sell(symbol, quantity, current_price, f"take_profit ({pnl_pct*100:.2f}%)")
+                    self.emit("trade_executed", {"symbol": symbol, "action": "SELL", "reason": "take_profit", "pnl_pct": pnl_pct})
+                    continue
+            else:
+                high_water = pos.get("high_water_price", current_price)
+                if current_price > high_water:
+                    high_water = current_price
+                    db.update_high_water(symbol, high_water)
+                if pnl_pct >= trailing_activate:
+                    drawdown = (current_price - high_water) / high_water
+                    if drawdown <= trailing_pct:
+                        executor.execute_sell(
+                            symbol, quantity, current_price,
+                            f"trailing_stop (peak {high_water:.2f}, drop {drawdown*100:.2f}%, pnl {pnl_pct*100:.2f}%)"
+                        )
+                        self.emit("trade_executed", {"symbol": symbol, "action": "SELL", "reason": "trailing_stop", "pnl_pct": pnl_pct})
+                        continue
+
+            candles = client.get_candles(symbol, interval="1m", count=30)
+            if strategy:
+                entry_strats = [s for s in strategies if s.name == strategy]
+            else:
+                entry_strats = strategies
+            if entry_strats:
+                signals = [s.evaluate(symbol, candles, current_price) for s in entry_strats]
+                if any(s.action == "SELL" for s in signals):
+                    sell_sig = next(s for s in signals if s.action == "SELL")
+                    executor.execute_sell(
+                        symbol, quantity, current_price,
+                        f"strategy_sell/{sell_sig.strategy} ({pnl_pct*100:.2f}%)"
+                    )
+                    self.emit("trade_executed", {"symbol": symbol, "action": "SELL", "reason": "strategy_sell", "pnl_pct": pnl_pct})
+
+    def _close_day_trade_positions(self):
+        from config import LONG_TERM_STRATEGIES
+
+        db = self.context["db"]
+        client = self.context["client"]
+        executor = self.context["executor"]
+        notifier = self.context["notifier"]
+
+        positions = db.get_positions()
+        day_positions = [p for p in positions if p.get("strategy", "") not in LONG_TERM_STRATEGIES]
+        long_positions = [p for p in positions if p.get("strategy", "") in LONG_TERM_STRATEGIES]
+
+        failed = []
+        if day_positions:
+            for pos in day_positions:
+                symbol = pos["symbol"]
+                quantity = pos["quantity"]
+                try:
+                    price_data = client.get_price(symbol)
+                    current_price = float(price_data.get("lastPrice", 0))
+                    sold = executor.execute_sell(symbol, quantity, current_price, "closing_sell")
+                    if not sold:
+                        logger.warning("[trading] Closing sell failed for %s, retrying...", symbol)
+                        import time as _t; _t.sleep(2)
+                        sold = executor.execute_sell(symbol, quantity, current_price, "closing_sell_retry")
+                    if not sold:
+                        failed.append(symbol)
+                except Exception as e:
+                    logger.error("[trading] Closing sell failed for %s: %s", symbol, e)
+                    failed.append(symbol)
+
+        sold_count = len(day_positions) - len(failed)
+        logger.info("[trading] Closing sell: %d sold, %d long-term kept", sold_count, len(long_positions))
+        notifier.notify_force_close(sold_count, failed if failed else None)
+
+    # ── post-market ───────────────────────────────────────
+
+    def _post_market(self):
+        logger.info("[trading] === Post-market phase ===")
+        self.emit("market_close")
+
+        health = self.context["health"]
+        executor = self.context["executor"]
+        notifier = self.context["notifier"]
+        tracker = self.context["tracker"]
+        db = self.context["db"]
+        analyst = self.context["analyst"]
+
+        health.reset_daily()
+        executor.close_all_positions("market_close")
+        notifier.reset_daily()
+
+        # Orchestrator가 daily_reset 호출
+        if self._orchestrator:
+            self._orchestrator.notify_daily_reset()
+
+        stats = tracker.calculate_daily_stats()
+        tracker.save_daily_stats(stats)
+        summary = db.get_daily_summary()
+        notifier.notify_daily_report(summary)
+
+        current_weights = db.get_strategy_weights()
+        proposed_weights = tracker.auto_adjust_weights(apply=False)
+
+        analyst_report = analyst.run_analysis()
+
+        changes = []
+        for s, pw in proposed_weights.items():
+            cw = current_weights.get(s, 0)
+            if abs(pw - cw) > 0.001:
+                direction = "UP" if pw > cw else "DOWN"
+                changes.append(f"{s}: {cw:.0%} → {pw:.0%} ({direction})")
+
+        if changes:
+            reason = "\n".join(changes)
+            db.save_weight_proposal(
+                current_weights, proposed_weights, reason,
+                analyst_report or "",
+            )
+            notifier.notify_proposal(changes)
+            logger.info("[trading] Weight proposal saved: %s", changes)
+        else:
+            logger.info("[trading] No weight changes proposed")
+
+        self.emit("post_market")
+        logger.info("[trading] Post-market complete — ReviewAgent triggered")
+
+    # ── helpers ───────────────────────────────────────────
+
+    def _update_exchange_rate(self):
+        client = self.context["client"]
+        risk = self.context["risk"]
+        try:
+            rate = client.get_exchange_rate()
+            risk.update_exchange_rate(rate)
+            logger.info("[trading] Exchange rate: %.2f KRW/USD", rate)
+        except Exception as e:
+            logger.error("[trading] Exchange rate fetch failed: %s", e)
+
+    def _update_status(self, **kwargs):
+        status = self.context.get("_status")
+        if status:
+            status.update(kwargs)
+
+    def get_status(self) -> dict:
+        base = super().get_status()
+        base["scan_count"] = self._scan_count
+        base["market_open"] = bool(self._regular_market_end and self.context.get("_status", {}).get("market_open"))
+        base["closing_sold"] = self._closing_sold
+        return base
+
+    def reset_daily(self):
+        self._scan_count = 0
+        self._first_scan_notified = False
+        self._closing_sold = False

@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minerva - Daily Review</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <style>
+        .review-wrap { max-width: 800px; margin: 0 auto; }
+        .back-link {
+            display: inline-block;
+            margin-bottom: 16px;
+            color: var(--blue);
+            text-decoration: none;
+            font-size: 0.9rem;
+        }
+        .date-nav {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+        .date-btn {
+            padding: 8px 16px;
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: var(--text);
+            cursor: pointer;
+            font-size: 0.85rem;
+        }
+        .date-btn.active {
+            background: var(--blue);
+            border-color: var(--blue);
+            color: #fff;
+            font-weight: 700;
+        }
+        .review-content {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 24px;
+            line-height: 1.8;
+            font-size: 0.9rem;
+        }
+        .review-content h1 { font-size: 1.4rem; margin: 24px 0 12px; color: var(--text); }
+        .review-content h1:first-child { margin-top: 0; }
+        .review-content h2 { font-size: 1.15rem; margin: 20px 0 10px; color: var(--blue); }
+        .review-content h3 { font-size: 1rem; margin: 16px 0 8px; color: var(--yellow); }
+        .review-content p { margin: 8px 0; }
+        .review-content ul, .review-content ol { margin: 8px 0 8px 20px; }
+        .review-content li { margin: 4px 0; }
+        .review-content code {
+            background: #2a2d3a;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.85em;
+        }
+        .review-content pre {
+            background: #0d0f15;
+            padding: 16px;
+            border-radius: 8px;
+            overflow-x: auto;
+            margin: 12px 0;
+            font-size: 0.8rem;
+            line-height: 1.5;
+        }
+        .review-content pre code {
+            background: none;
+            padding: 0;
+        }
+        .review-content table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 12px 0;
+            font-size: 0.85rem;
+        }
+        .review-content th, .review-content td {
+            padding: 8px 12px;
+            border: 1px solid var(--border);
+            text-align: left;
+        }
+        .review-content th {
+            background: #1e2130;
+            font-weight: 700;
+        }
+        .review-content hr {
+            border: none;
+            border-top: 1px solid var(--border);
+            margin: 24px 0;
+        }
+        .review-content strong { color: #fff; }
+        .review-content blockquote {
+            border-left: 3px solid var(--blue);
+            padding-left: 12px;
+            margin: 12px 0;
+            color: var(--text-muted);
+        }
+        .tag-critical { color: var(--red); font-weight: 700; }
+        .tag-high { color: var(--yellow); font-weight: 700; }
+        .tag-medium { color: var(--blue); font-weight: 700; }
+        .tag-fixed { color: var(--green); font-weight: 700; }
+        .no-review {
+            text-align: center;
+            padding: 60px 20px;
+            color: var(--text-muted);
+            font-size: 1.1rem;
+        }
+    </style>
+</head>
+<body>
+    <div class="review-wrap">
+        <a href="/" class="back-link">&larr; Dashboard</a>
+        <h1 style="margin-bottom: 8px;">Daily Review</h1>
+        <div id="date-nav" class="date-nav"></div>
+        <div id="content">
+            <p class="muted">Loading...</p>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script>
+    let currentDate = null;
+
+    async function loadDates() {
+        const resp = await fetch('/api/daily-reviews');
+        const dates = await resp.json();
+        const nav = document.getElementById('date-nav');
+
+        if (dates.length === 0) {
+            document.getElementById('content').innerHTML = '<div class="no-review">아직 리뷰가 없습니다.</div>';
+            return;
+        }
+
+        nav.innerHTML = dates.map(d =>
+            `<button class="date-btn" onclick="loadReview('${d.date}')">${d.date}</button>`
+        ).join('');
+
+        loadReview(dates[0].date);
+    }
+
+    async function loadReview(date) {
+        currentDate = date;
+        document.querySelectorAll('.date-btn').forEach(b => {
+            b.classList.toggle('active', b.textContent === date);
+        });
+
+        const el = document.getElementById('content');
+        el.innerHTML = '<p class="muted">Loading...</p>';
+
+        const resp = await fetch(`/api/daily-review/${date}`);
+        if (!resp.ok) {
+            el.innerHTML = '<div class="no-review">해당 날짜의 리뷰를 찾을 수 없습니다.</div>';
+            return;
+        }
+
+        const data = await resp.json();
+
+        function renderMd(md) {
+            let h = marked.parse(md);
+            h = h.replace(/\[CRITICAL\]/g, '<span class="tag-critical">[CRITICAL]</span>');
+            h = h.replace(/\[HIGH\]/g, '<span class="tag-high">[HIGH]</span>');
+            h = h.replace(/\[MEDIUM\]/g, '<span class="tag-medium">[MEDIUM]</span>');
+            h = h.replace(/\[LOW\]/g, '<span class="tag-medium">[LOW]</span>');
+            h = h.replace(/\[FIXED\]/g, '<span class="tag-fixed">[FIXED]</span>');
+            return h;
+        }
+
+        let summaryHtml = '';
+        if (data.summary) {
+            summaryHtml = `<div class="review-content">${renderMd(data.summary)}</div>`;
+        }
+
+        let fullToggle = '';
+        if (data.full_review && data.summary) {
+            fullToggle = `
+                <div style="margin-top:16px">
+                    <button onclick="toggleFull()" id="toggle-btn" style="
+                        padding:10px 20px;border:1px solid var(--border);border-radius:8px;
+                        background:var(--card-bg);color:var(--text-muted);cursor:pointer;font-size:0.85rem;
+                    ">전체 리뷰 보기</button>
+                    <div id="full-review" style="display:none;margin-top:16px">
+                        <div class="review-content">${renderMd(data.full_review)}</div>
+                    </div>
+                </div>`;
+        } else if (data.full_review && !data.summary) {
+            summaryHtml = `<div class="review-content">${renderMd(data.full_review)}</div>`;
+        }
+
+        el.innerHTML = summaryHtml + fullToggle + '<div id="actions"></div>';
+        loadActions(date);
+    }
+
+    function toggleFull() {
+        const el = document.getElementById('full-review');
+        const btn = document.getElementById('toggle-btn');
+        if (el.style.display === 'none') {
+            el.style.display = 'block';
+            btn.textContent = '전체 리뷰 숨기기';
+        } else {
+            el.style.display = 'none';
+            btn.textContent = '전체 리뷰 보기';
+        }
+    }
+
+    async function loadActions(date) {
+        const resp = await fetch(`/api/review-actions/${date}`);
+        const actions = await resp.json();
+        const el = document.getElementById('actions');
+        if (!actions.length) { el.innerHTML = ''; return; }
+
+        const pendingCount = actions.filter(a => a.status === 'pending').length;
+        el.innerHTML = `
+            <div style="margin-top:24px">
+                <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">
+                    <h2 style="margin:0">수정 제안 (${actions.length}건)</h2>
+                    ${pendingCount > 1 ? `
+                        <button onclick="approveAll()" style="
+                            margin-left:auto;padding:10px 24px;border:none;border-radius:8px;
+                            background:var(--green);color:#000;font-weight:700;cursor:pointer;font-size:0.9rem;
+                        ">전체 승인 (${pendingCount}건)</button>
+                    ` : ''}
+                </div>
+                ${actions.map(a => `
+                    <div class="proposal-card" id="action-${a.id}" style="
+                        background:var(--card-bg);border:1px solid var(--border);
+                        border-radius:12px;padding:20px;margin-bottom:12px;
+                    ">
+                        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+                            <span class="tag-${a.priority}" style="font-size:0.75rem;">[${a.priority.toUpperCase()}]</span>
+                            <strong style="font-size:1rem;">${a.title}</strong>
+                            ${a.status !== 'pending' ? `<span style="margin-left:auto;font-size:0.8rem;color:${a.status === 'approved' ? 'var(--green)' : 'var(--red)'};">${a.status === 'approved' ? '승인됨' : '거부됨'}</span>` : ''}
+                        </div>
+                        <p style="color:var(--text-muted);font-size:0.85rem;line-height:1.6;margin-bottom:12px;">${a.description || ''}</p>
+                        ${a.status === 'pending' ? `
+                            <div style="display:flex;gap:8px;">
+                                <button onclick="resolveAction(${a.id},'approve')" style="
+                                    flex:1;padding:10px;border:none;border-radius:8px;
+                                    background:var(--green);color:#000;font-weight:700;cursor:pointer;
+                                ">승인</button>
+                                <button onclick="resolveAction(${a.id},'reject')" style="
+                                    flex:1;padding:10px;border:none;border-radius:8px;
+                                    background:var(--red);color:#fff;font-weight:700;cursor:pointer;
+                                ">거부</button>
+                            </div>
+                        ` : ''}
+                    </div>
+                `).join('')}
+            </div>`;
+    }
+
+    async function resolveAction(id, action) {
+        const resp = await fetch(`/api/review-actions/${id}/${action}`, { method: 'POST' });
+        const data = await resp.json();
+        if (data.result) loadActions(currentDate);
+    }
+
+    async function approveAll() {
+        if (!confirm('모든 수정 제안을 승인하시겠습니까?')) return;
+        const resp = await fetch(`/api/review-actions/${currentDate}/approve-all`, { method: 'POST' });
+        const data = await resp.json();
+        if (data.result) loadActions(currentDate);
+    }
+
+    loadDates();
+    </script>
+</body>
+</html>

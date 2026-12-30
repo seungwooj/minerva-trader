@@ -1,3 +1,8 @@
+"""거래량 모멘텀 전략.
+
+평균 거래량 대비 N배 이상 급증 + RSI/EMA 추세 확인 시 진입.
+트레일링 스탑으로 익절.
+"""
 from __future__ import annotations
 import numpy as np
 import logging

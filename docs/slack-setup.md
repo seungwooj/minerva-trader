@@ -1,46 +1,46 @@
-# Slack Bot Token 설정 가이드
+# Slack Bot Token Setup Guide
 
-minerva-trader가 #minerva-trader 채널에 알림을 보내려면 Slack Bot Token이 필요합니다.
+minerva-trader needs a Slack Bot Token to send notifications.
 
-## 1단계: Slack App 생성
+## Step 1: Create Slack App
 
-1. https://api.slack.com/apps 접속
+1. Go to https://api.slack.com/apps
 2. **Create New App** → **From scratch**
 3. App Name: `Minerva Trader`
-4. Workspace: 현재 사용 중인 워크스페이스 선택
+4. Workspace: select your workspace
 5. **Create App**
 
-## 2단계: Bot Token Scopes 설정
+## Step 2: Bot Token Scopes
 
-1. 왼쪽 메뉴 **OAuth & Permissions** 클릭
-2. **Scopes** → **Bot Token Scopes**에서 추가:
-   - `chat:write` (메시지 전송)
-   - `chat:write.public` (공개 채널에 초대 없이 전송)
+1. Left menu **OAuth & Permissions**
+2. **Scopes** → **Bot Token Scopes**:
+   - `chat:write`
+   - `chat:write.public`
 
-## 3단계: 앱 설치 & 토큰 복사
+## Step 3: Install & Copy Token
 
-1. 같은 페이지 상단 **Install to Workspace** 클릭
-2. 권한 허용
-3. **Bot User OAuth Token** 복사 (`xoxb-` 으로 시작)
+1. **Install to Workspace** at the top
+2. Approve permissions
+3. Copy **Bot User OAuth Token** (starts with `xoxb-`)
 
-## 4단계: .env에 설정
+## Step 4: Configure .env
 
 ```
 SLACK_BOT_TOKEN=xoxb-your-token-here
-SLACK_CHANNEL_ID=C0D0N7D8EDR
+SLACK_CHANNEL_ID=your_channel_id_here
 ```
 
-## 5단계: 테스트
+## Step 5: Test
 
 ```bash
 curl -X POST https://slack.com/api/chat.postMessage \
   -H "Authorization: Bearer xoxb-your-token-here" \
   -H "Content-Type: application/json" \
-  -d '{"channel":"C0D0N7D8EDR","text":"Minerva Trader test message"}'
+  -d '{"channel":"YOUR_CHANNEL_ID","text":"Minerva Trader test message"}'
 ```
 
-응답에 `"ok": true`가 나오면 성공!
+Response `"ok": true` means success.
 
-## 채널 ID 참고
+## Finding Channel ID
 
-- #minerva-trader: `C0D0N7D8EDR`
+Right-click a channel → **View channel details** → scroll to bottom to find the Channel ID.

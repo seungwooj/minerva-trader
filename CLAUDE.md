@@ -6,17 +6,22 @@ US stock day trading bot using Toss Securities Open API.
 
 - `api/` — Toss Securities REST & WebSocket clients
 - `core/` — Scanner, Aggregator, Risk Manager, Executor, DB, Performance Tracker, Analyst
-- `strategies/` — VWAP Reversion, Volume Momentum, ORB Breakout
+- `strategies/` — VWAP Reversion, Volume Momentum, ORB Breakout, EMA Crossover, RSI Momentum
 - `dashboard/` — Flask web dashboard (port 8080)
 - `main.py` — Entry point, trading loop
 
 ## Key Rules
 
-- Day trading only: all positions closed before market close
+- Day trading only: all positions closed 70 min before market close (fractional share deadline)
 - Stop loss: -1% per position, no exceptions
-- Max 5 simultaneous positions, 20% capital each
-- Strategy consensus: 2+ strategies must agree before entry
-- Weights auto-adjust daily based on performance
+- Max 8 simultaneous positions, 10% capital each (~$150)
+- Any single strategy BUY signal triggers entry (independent judgment)
+- Only the entry strategy can trigger a SELL for that position
+- Min hold time: 5 min, cooldown after sell: 10 min same symbol
+- Max 2 buys per symbol per day
+- 30 min warmup after market open (scan only, no buys)
+- Toss API token is single-use per client — never issue tokens from separate processes
+- PID file (flock) ensures single bot instance
 
 ## Running
 

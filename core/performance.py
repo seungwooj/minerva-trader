@@ -1,3 +1,8 @@
+"""전략 성과 추적 및 가중치 자동 조정.
+
+최근 N일 거래 데이터를 분석하여 전략별 승률/수익률을 계산하고,
+가중치 조정안을 제안한다(자동 적용 아님, 대시보드에서 승인 필요).
+"""
 from __future__ import annotations
 import json
 import logging
@@ -27,18 +32,20 @@ class PerformanceTracker:
         summary = self.db.get_daily_summary(d)
         trades = summary.get("trades", [])
 
-        strategy_stats = defaultdict(lambda: {"wins": 0, "losses": 0, "total_pnl": 0, "count": 0})
+        strategy_stats = defaultdict(lambda: {"wins": 0, "losses": 0, "even": 0, "total_pnl": 0, "count": 0})
         for trade in trades:
             signals = json.loads(trade.get("strategy_signals", "[]"))
-            pnl = trade.get("pnl", 0)
-            for strat in signals:
-                stats = strategy_stats[strat]
-                stats["count"] += 1
-                stats["total_pnl"] += pnl
-                if pnl > 0:
-                    stats["wins"] += 1
-                else:
-                    stats["losses"] += 1
+            pnl = trade.get("pnl", 0) or 0
+            primary = signals[0] if signals else "unknown"
+            stats = strategy_stats[primary]
+            stats["count"] += 1
+            stats["total_pnl"] += pnl
+            if pnl > 0:
+                stats["wins"] += 1
+            elif pnl < 0:
+                stats["losses"] += 1
+            else:
+                stats["even"] += 1
 
         for strat, stats in strategy_stats.items():
             stats["win_rate"] = stats["wins"] / stats["count"] if stats["count"] > 0 else 0
@@ -61,21 +68,25 @@ class PerformanceTracker:
             "strategy_breakdown": stats.get("by_strategy", {}),
         })
 
+        from core.database import get_conn
         weights = self.db.get_strategy_weights()
+        conn = get_conn()
         for strat, s in stats.get("by_strategy", {}).items():
             win_rate = s.get("win_rate", 0)
             avg_pnl = s.get("avg_pnl", 0)
-            self.db.get_conn().execute(
+            conn.execute(
                 "INSERT OR REPLACE INTO strategy_performance (trade_date, strategy, trades_taken, wins, losses, avg_pnl_pct, win_rate, weight) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (d, strat, s["count"], s["wins"], s["losses"], avg_pnl, win_rate, weights.get(strat, 0)),
             )
-        self.db.get_conn().commit()
+        conn.commit()
+        conn.close()
 
-    def auto_adjust_weights(self) -> dict[str, float]:
+    def auto_adjust_weights(self, apply: bool = True) -> dict[str, float]:
+        from core.database import get_conn
         current_weights = self.db.get_strategy_weights()
         lookback_start = (date.today() - timedelta(days=PERFORMANCE_LOOKBACK_DAYS)).isoformat()
 
-        conn = self.db.get_conn()
+        conn = get_conn()
         rows = conn.execute(
             "SELECT strategy, AVG(win_rate) as avg_win_rate, AVG(avg_pnl_pct) as avg_pnl, COUNT(*) as days "
             "FROM strategy_performance WHERE trade_date >= ? GROUP BY strategy",
@@ -112,12 +123,14 @@ class PerformanceTracker:
         if total > 0:
             new_weights = {k: v / total for k, v in new_weights.items()}
 
-        self.db.save_strategy_weights(new_weights)
-        logger.info("Weights adjusted: %s", {k: f"{v:.2f}" for k, v in new_weights.items()})
+        if apply:
+            self.db.save_strategy_weights(new_weights)
+        logger.info("Weights proposed: %s (apply=%s)", {k: f"{v:.2f}" for k, v in new_weights.items()}, apply)
         return new_weights
 
     def _check_off_streaks(self) -> dict[str, int]:
-        conn = self.db.get_conn()
+        from core.database import get_conn
+        conn = get_conn()
         rows = conn.execute(
             "SELECT strategy, trade_date, win_rate FROM strategy_performance ORDER BY strategy, trade_date DESC"
         ).fetchall()

@@ -1,10 +1,17 @@
+"""주문 실행기.
+
+매수(금액 기반 소수점 주문) 및 매도를 실행하고 DB에 기록한다.
+쿨다운, 일일 한도, 전략별 포지션 제한 등 리스크 규칙을 적용.
+"""
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from api.toss_client import TossClient
 from core.database import TradeDB
 from core.risk_manager import RiskManager
 from core.notifier import Notifier
+from config import COOLDOWN_SAME_SYMBOL_SEC, MAX_TRADES_PER_SYMBOL_PER_DAY, MAX_POSITIONS_PER_STRATEGY, MAX_TRADES_PER_STRATEGY_PER_DAY
 
 logger = logging.getLogger(__name__)
 
@@ -17,8 +24,23 @@ class OrderExecutor:
         self.db = db
         self.risk = risk
         self.notifier = notifier
+        self._fractional_blocked = False
+        self._sell_cooldown: dict[str, float] = {}
+        self._daily_buy_count: dict[str, int] = {}
+        self._strategy_daily_count: dict[str, int] = {}
+        self._last_daily_reset: str = ""
 
-    def execute_buy(self, symbol: str, price: float, strategies: list[str], reason: str) -> bool:
+    def _reset_daily_counts_if_needed(self):
+        today = datetime.now().strftime("%Y-%m-%d")
+        if self._last_daily_reset != today:
+            self._daily_buy_count.clear()
+            self._strategy_daily_count.clear()
+            self._sell_cooldown.clear()
+            self._fractional_blocked = False
+            self._last_daily_reset = today
+
+    def execute_buy(self, symbol: str, price: float, strategies: list[str], reason: str, strategy: str = "") -> bool:
+        self._reset_daily_counts_if_needed()
         positions = self.db.get_positions()
         current_count = len(positions)
 
@@ -26,46 +48,108 @@ class OrderExecutor:
             logger.info("Already holding %s, skip", symbol)
             return False
 
+        import time
+        if symbol in self._sell_cooldown:
+            elapsed = time.time() - self._sell_cooldown[symbol]
+            if elapsed < COOLDOWN_SAME_SYMBOL_SEC:
+                logger.info("Cooldown: %s sold %.0fs ago (need %ds)", symbol, elapsed, COOLDOWN_SAME_SYMBOL_SEC)
+                return False
+
+        if self._daily_buy_count.get(symbol, 0) >= MAX_TRADES_PER_SYMBOL_PER_DAY:
+            logger.info("Daily limit: %s already bought %d times today", symbol, self._daily_buy_count[symbol])
+            return False
+
+        if strategy:
+            strategy_positions = sum(1 for p in positions if p.get("strategy") == strategy)
+            if strategy_positions >= MAX_POSITIONS_PER_STRATEGY:
+                logger.info("Strategy limit: %s already has %d positions (max %d)", strategy, strategy_positions, MAX_POSITIONS_PER_STRATEGY)
+                return False
+            if self._strategy_daily_count.get(strategy, 0) >= MAX_TRADES_PER_STRATEGY_PER_DAY:
+                logger.info("Strategy daily limit: %s already %d trades today (max %d)", strategy, self._strategy_daily_count[strategy], MAX_TRADES_PER_STRATEGY_PER_DAY)
+                return False
+
+        amount_usd = self.risk.max_per_position_usd
+        if current_count >= self.risk.MAX_POSITIONS:
+            logger.info("Cannot buy %s: max positions reached (%d)", symbol, self.risk.MAX_POSITIONS)
+            return False
+
         try:
             bp = self.client.get_buying_power()
-            buying_power_usd = float(bp.get("availableAmount", 0))
+            buying_power_usd = float(bp.get("cashBuyingPower", 0))
         except Exception as e:
             logger.error("Failed to get buying power: %s", e)
             return False
 
-        can_buy, msg = self.risk.can_open_position(current_count, buying_power_usd, price)
-        if not can_buy:
-            logger.info("Cannot buy %s: %s", symbol, msg)
+        if amount_usd > buying_power_usd:
+            logger.info("Cannot buy %s: need $%.2f, have $%.2f", symbol, amount_usd, buying_power_usd)
             return False
-
-        quantity = self.risk.calc_quantity(price)
-        if quantity == 0:
+        if amount_usd < 1.0:
+            logger.info("Cannot buy %s: order amount $%.2f < $1 minimum", symbol, amount_usd)
             return False
 
         try:
-            result = self.client.buy_market(symbol, quantity)
-            self.db.record_entry(symbol, quantity, price, strategies)
+            result = self.client.buy_market_amount(symbol, amount_usd)
+            quantity = round(amount_usd / price, 6)
+            self.db.record_entry(symbol, quantity, price, strategies, strategy=strategy)
+            self._daily_buy_count[symbol] = self._daily_buy_count.get(symbol, 0) + 1
+            if strategy:
+                self._strategy_daily_count[strategy] = self._strategy_daily_count.get(strategy, 0) + 1
+            pos_count = len(self.db.get_positions())
+            from config import MAX_POSITIONS
             self.notifier.notify_trade(
-                "BUY", symbol, quantity, price, strategies, reason
+                "BUY", symbol, quantity, price, strategies, reason,
+                position_count=pos_count, max_positions=MAX_POSITIONS,
             )
-            logger.info("BUY %s x%d @ $%.2f | %s", symbol, quantity, price, reason)
+            logger.info("BUY %s $%.2f (~%.4f shares) @ $%.2f | %s", symbol, amount_usd, quantity, price, reason)
             return True
         except Exception as e:
             logger.error("Buy order failed for %s: %s", symbol, e)
-            self.notifier.notify_error(f"Buy failed: {symbol} - {e}")
+            self.notifier.notify_error(f"매수 실패: {symbol}", symbol=symbol)
             return False
 
-    def execute_sell(self, symbol: str, quantity: int, price: float, reason: str) -> bool:
+    def execute_sell(self, symbol: str, quantity: float, price: float, reason: str) -> bool:
+        if self._fractional_blocked:
+            logger.warning("Fractional orders blocked — skipping sell for %s", symbol)
+            return False
         try:
+            import time
+            actual_qty = self._get_actual_quantity(symbol)
+            if actual_qty is not None and actual_qty > 0:
+                quantity = actual_qty
             result = self.client.sell_market(symbol, quantity)
             self.db.record_exit(symbol, quantity, price, reason)
-            self.notifier.notify_trade("SELL", symbol, quantity, price, [], reason)
-            logger.info("SELL %s x%d @ $%.2f | %s", symbol, quantity, price, reason)
+            self._sell_cooldown[symbol] = time.time()
+            pos_count = len(self.db.get_positions())
+            from config import MAX_POSITIONS
+            self.notifier.notify_trade(
+                "SELL", symbol, quantity, price, [], reason,
+                position_count=pos_count, max_positions=MAX_POSITIONS,
+            )
+            logger.info("SELL %s x%.6f @ $%.2f | %s", symbol, quantity, price, reason)
             return True
         except Exception as e:
+            err_str = str(e)
+            if "fractional-quantity-outside-regular-hours" in err_str:
+                self._fractional_blocked = True
+                logger.warning("Fractional orders blocked by exchange — stopping all sell retries")
+                self.notifier.notify_error("소수점 주문 시간 초과 — 매도 일시 중단", batch=False)
+                return False
+            if "insufficient-sellable-quantity" in err_str:
+                logger.warning("Not yet sellable %s, will retry next cycle", symbol)
+                return False
             logger.error("Sell order failed for %s: %s", symbol, e)
-            self.notifier.notify_error(f"Sell failed: {symbol} - {e}")
+            self.notifier.notify_error(str(e), symbol=symbol)
             return False
+
+    def _get_actual_quantity(self, symbol: str) -> float | None:
+        try:
+            items = self.client.get_holding_items()
+            for item in items:
+                if item.get("symbol") == symbol:
+                    return float(item["quantity"])
+        except Exception:
+            pass
+        return None
 
     def close_all_positions(self, reason: str = "Force close"):
         positions = self.db.get_positions()
@@ -78,7 +162,7 @@ class OrderExecutor:
             quantity = pos["quantity"]
             try:
                 price_data = self.client.get_price(symbol)
-                current_price = float(price_data.get("price", 0))
+                current_price = float(price_data.get("lastPrice", 0))
                 self.execute_sell(symbol, quantity, current_price, reason)
             except Exception as e:
                 logger.error("Force close failed for %s: %s", symbol, e)

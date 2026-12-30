@@ -1,38 +1,248 @@
 # Minerva Trader
 
-미국 주식 자동 데이트레이딩 시스템.
+US stock automated day trading system using Toss Securities Open API.
 
-## 특징
+Multi-agent architecture with real-time monitoring, Slack notifications, AI-powered daily review, and a web dashboard.
 
-- **당일 매수/당일 매도** — 장 종료 전 보유 주식 전량 청산
-- **3가지 전략**: VWAP 평균회귀, 거래량 모멘텀, 시가범위 돌파(ORB)
-- **가중 투표 시스템**: 2개 이상 전략 동의 시에만 매매 실행
-- **자기 개선**: 전략별 성과 추적 → 가중치 자동 조정 → Claude 일일 분석
-- **웹 대시보드**: 실시간 포지션, 거래 내역, P&L 차트, 전략 성과 확인
-- **Slack 알림**: 매매, 손절, 일일 리포트, 에러 알림
+## Architecture
 
-## 설정
-
-1. 토스증권 WTS에서 Open API 키 발급 + 허용 IP 등록
-2. `.env.example`을 `.env`로 복사 후 키 입력
-3. Slack Webhook URL 설정
-
-## 실행
-
-```bash
-./scripts/start.sh
+```
+main.py
+  └─ Orchestrator (event routing, agent lifecycle)
+       ├─ TradingAgent     — market detection, scan/buy/sell loop, closing
+       ├─ MonitorAgent      — 30s health check, auto-healing, Claude CLI escalation
+       ├─ SlackAgent        — priority queue, rate limiting (20 msg/min)
+       ├─ ReviewAgent       — post-market AI review via ReviewCurator
+       └─ DashboardAgent    — Flask web dashboard (port 8080)
 ```
 
-대시보드: `http://localhost:8080`
+### Event Flow
 
-## 매매 규칙
+```
+TradingAgent ──► trade_executed ──► SlackAgent, MonitorAgent
+             ──► stop_loss_triggered ──► SlackAgent, MonitorAgent
+             ──► market_open ──► MonitorAgent, SlackAgent, DashboardAgent
+             ──► market_close ──► MonitorAgent, DashboardAgent
+             ──► post_market ──► ReviewAgent
+ReviewAgent  ──► review_complete ──► SlackAgent
+MonitorAgent ──► health_alert ──► SlackAgent
+             ──► agent_error ──► SlackAgent
+```
 
-| 항목 | 값 |
-|------|-----|
-| 시장 | NASDAQ + NYSE |
-| 종목 선정 | 거래대금 상위 50개 |
-| 종목당 비중 | 20% (약 $280) |
-| 최대 동시 보유 | 5종목 |
-| 손절 | -1% |
-| 강제 청산 | 장 종료 10분 전 |
-| 거래 시간 | 미국 정규장 (KST 23:30~06:00) |
+## Trading Strategies
+
+| Strategy | Type | Take Profit | Description |
+|----------|------|-------------|-------------|
+| VWAP Reversion | Day trade | 2% fixed | Mean reversion when price deviates from VWAP |
+| RSI Momentum | Day trade | 2% fixed | RSI-based overbought/oversold signals |
+| ORB Breakout | Day trade | Trailing stop | Opening range breakout in first N minutes |
+| Volume Momentum | Day trade | Trailing stop | Volume spike detection with price momentum |
+| EMA Crossover | Day trade | Trailing stop | Exponential moving average crossover signals |
+
+- **Independent judgment**: any single BUY signal triggers entry
+- **Strategy-bound exit**: only the entry strategy can trigger a SELL for that position
+- Stop loss: **-1%** per position (no exceptions)
+- Trailing stop: activates at +1.5%, trails at -0.8%
+
+## Trading Rules
+
+| Parameter | Value |
+|-----------|-------|
+| Market | US equities (NASDAQ + NYSE) |
+| Stock screening | Top 100 by trading volume, evaluate top 20 |
+| Scan interval | 30 seconds |
+| Position size | 10% of capital per position |
+| Max positions | 10 simultaneous |
+| Max per strategy | 2 positions |
+| Min hold time | 5 minutes |
+| Cooldown | 10 min same symbol after sell |
+| Max buys per symbol | 2 per day |
+| Max trades per strategy | 15 per day |
+| Warmup | 30 min after market open (scan only) |
+| Closing sell | 70 min before market close |
+| Trading hours | US regular hours only (KST 23:30~06:00 winter) |
+
+## Trading Loop
+
+```
+23:00 KST  Calendar API (1 call) → determine open/close times
+           Sleep until market open (no API polling)
+
+23:30      Market open → start trading loop
+           Every 30s:
+             1. Scan top 100 stocks by trading volume
+             2. Evaluate top 20 with all strategies
+             3. Execute BUY on any signal (single strategy sufficient)
+             4. Check positions: stop loss / take profit / trailing stop / strategy sell
+             5. Health check every 10 cycles
+
+04:50      70 min before close → sell all day-trade positions
+06:00      Market close → post-market phase
+             - Daily stats + P&L report
+             - Strategy weight adjustment proposal
+             - AI review via ReviewCurator → Slack notification
+```
+
+## Multi-Agent System
+
+### TradingAgent
+Core trading loop running in its own thread. Handles market open detection (time-based, no API polling), scanning, order execution, position management, and closing sell. All orders execute sequentially in a single process — never parallel.
+
+### MonitorAgent
+Checks system health every 30 seconds. Auto-heals common issues (token refresh, scanner reset, rate limit backoff). Escalates to Claude CLI after 3 consecutive failures. Detects stale positions (>10 min without update) and no-trade warnings (>2 hours).
+
+### SlackAgent
+3-tier priority queue:
+- **CRITICAL**: immediate send (stop loss failures, fund risk)
+- **INFO**: normal send (trades, reports, market state)
+- **DEBUG**: log only (auto-recovery, heartbeat)
+
+Rate limited to 20 messages/minute. Overflow batched into summaries.
+
+### ReviewAgent
+Triggered by `post_market` event. Collects daily trading data, generates review markdown, runs AI curation via ReviewCurator (Claude CLI with rule-based fallback). Emits `review_complete` with dashboard link.
+
+### DashboardAgent
+Runs Flask web server. Exposes:
+- `/api/agents` — all agent states
+- `/api/events` — recent event log
+- Standard dashboard APIs (positions, trades, P&L, strategy performance)
+
+## Monitoring & Auto-Healing
+
+| Event | Action | Slack |
+|-------|--------|-------|
+| Token expired | Auto-refresh | Silent (daily summary) |
+| API failures (3+) | Scanner reset + backoff | Silent |
+| API failures (10+) | Claude CLI escalation | Start + complete notification |
+| Stop loss failure | Retry once, then alert | CRITICAL (immediate) |
+| Auto-recovery | Log only | Daily summary |
+
+## Slack Notifications
+
+| Category | Priority | Trigger |
+|----------|----------|---------|
+| Trade execution | INFO | BUY / SELL success |
+| Stop loss | INFO | Position closed at loss (300s cooldown per symbol) |
+| Market state | INFO | Open, close, holiday |
+| Heartbeat | INFO | Every 1 hour (only when positions change) |
+| Daily report | INFO | After market close |
+| Errors | INFO | Batched (10s buffer, max 5 per batch) |
+| Auto-healing | SILENT | Log only, included in daily summary |
+| Critical failures | CRITICAL | Immediate (stop loss failure, fund risk) |
+
+## Dashboard
+
+Web dashboard accessible at `http://localhost:8080` (or via Tailscale).
+
+### Pages
+- **Main** (`/`) — positions, today's trades, P&L chart, strategy weights
+- **Review** (`/review`) — weight proposals with approve/reject
+- **Daily Review** (`/daily-review`) — AI-generated review reports
+
+### API Endpoints
+| Endpoint | Description |
+|----------|-------------|
+| `/api/positions` | Current positions |
+| `/api/today` | Today's summary |
+| `/api/trades` | Today's trades |
+| `/api/pnl-history` | 30-day P&L history |
+| `/api/weights` | Strategy weights |
+| `/api/agents` | All agent states |
+| `/api/events` | Recent event log |
+| `/api/health` | System health stats |
+| `/api/proxy/holdings` | Toss Securities holdings (proxied) |
+| `/api/proxy/buying-power` | Available buying power (proxied) |
+
+## Setup
+
+### Prerequisites
+- Python 3.11+
+- Toss Securities Open API credentials
+- Slack Bot Token (optional, for notifications)
+
+### Installation
+
+```bash
+git clone <repo-url>
+cd minerva-trader
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### Configuration
+
+```bash
+cp .env.example .env
+# Edit .env with your credentials
+```
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `TOSS_CLIENT_ID` | Yes | Toss Securities API client ID |
+| `TOSS_CLIENT_SECRET` | Yes | Toss Securities API client secret |
+| `TOTAL_CAPITAL_KRW` | Yes | Total capital in KRW |
+| `SLACK_BOT_TOKEN` | No | Slack Bot OAuth token |
+| `SLACK_CHANNEL_ID` | No | Slack channel ID for notifications |
+| `DASHBOARD_PORT` | No | Dashboard port (default: 8080) |
+| `CLAUDE_CLI_PATH` | No | Path to Claude CLI (for AI review) |
+
+### Running
+
+```bash
+./scripts/start.sh    # Start (single instance enforced via flock)
+./scripts/stop.sh     # Stop gracefully
+```
+
+## Key Design Decisions
+
+- **Single process**: flock-based PID file guarantees exactly one instance. All trading runs in one thread — no parallel order execution, no token conflicts.
+- **Time-based market detection**: Market calendar API called once at startup. No `is_market_open()` polling — sleep until the known open time.
+- **Token safety**: Toss Securities tokens are single-use per client. Single process ensures no token revocation from concurrent access.
+- **Fractional shares**: All BUY orders use `orderAmount` (USD), not `quantity`. Fractional orders blocked within 1 hour of market close.
+- **Event-driven agents**: Agents communicate through the Orchestrator's event dispatch. Deterministic routing via `EVENT_ROUTES` table.
+
+## Project Structure
+
+```
+minerva-trader/
+├── main.py                  # Entry point (signal handling, orchestrator setup)
+├── config.py                # All configuration from .env
+├── agents/
+│   ├── base.py              # BaseAgent, Event, AgentState
+│   ├── orchestrator.py      # Event routing, agent lifecycle
+│   ├── trading.py           # TradingAgent (scan/buy/sell loop)
+│   ├── monitor.py           # MonitorAgent (health check, auto-healing)
+│   ├── slack_agent.py       # SlackAgent (priority queue, rate limiting)
+│   ├── review.py            # ReviewAgent (post-market AI review)
+│   └── dashboard_agent.py   # DashboardAgent (Flask web server)
+├── api/
+│   ├── toss_client.py       # Toss Securities REST client
+│   └── toss_ws.py           # Toss Securities WebSocket client
+├── core/
+│   ├── scanner.py           # Stock screening (top 100 by volume)
+│   ├── aggregator.py        # Signal aggregation (independent judgment)
+│   ├── executor.py          # Order execution (buy/sell)
+│   ├── risk_manager.py      # Position sizing, capital management
+│   ├── database.py          # SQLite (trades, positions, weights)
+│   ├── notifier.py          # Slack notifications (throttling, batching)
+│   ├── health.py            # HealthMonitor (auto-recovery)
+│   ├── performance.py       # Strategy performance tracking
+│   ├── analyst.py           # Claude CLI analysis agent
+│   └── review_curator.py    # AI review curation
+├── strategies/
+│   ├── vwap_reversion.py    # VWAP mean reversion
+│   ├── volume_momentum.py   # Volume spike momentum
+│   ├── orb_breakout.py      # Opening range breakout
+│   ├── ema_crossover.py     # EMA crossover
+│   └── rsi_momentum.py      # RSI momentum
+├── dashboard/
+│   ├── app.py               # Flask routes
+│   ├── templates/           # HTML templates
+│   └── static/              # CSS, JS
+├── scripts/
+│   ├── start.sh             # Start script
+│   └── stop.sh              # Stop script
+└── data/                    # Runtime data (gitignored)
+```

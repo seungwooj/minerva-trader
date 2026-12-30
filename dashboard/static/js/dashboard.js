@@ -124,6 +124,24 @@ async function updatePnLChart() {
     });
 }
 
+const STRATEGY_DESC = {
+    vwap_reversion: {
+        label: "VWAP 평균회귀",
+        desc: "가격이 거래량가중평균(VWAP)에서 크게 벗어나면 되돌아올 것을 노리는 역추세 전략. 횡보장에서 강함.",
+        tags: ["역추세", "횡보장", "장 중반"],
+    },
+    volume_momentum: {
+        label: "거래량 모멘텀",
+        desc: "거래량이 평균 3배 이상 급증하며 가격이 상승 중인 종목을 따라가는 추세추종 전략. 급등장에서 강함.",
+        tags: ["추세추종", "급등장", "아무 때나"],
+    },
+    orb_breakout: {
+        label: "시가범위 돌파 (ORB)",
+        desc: "장 시작 5분간 형성된 고가/저가 범위를 돌파하면 그 방향으로 진입하는 추세추종 전략. 방향성 장에서 강함.",
+        tags: ["추세추종", "방향성 장", "장 초반"],
+    },
+};
+
 async function updateWeights() {
     const data = await fetchJSON("/api/weights");
     const container = document.getElementById("weights-container");
@@ -131,12 +149,28 @@ async function updateWeights() {
     for (const [name, weight] of Object.entries(data)) {
         const pct = (weight * 100).toFixed(0);
         const color = STRATEGY_COLORS[name] || "#6b7280";
-        container.innerHTML += `<div class="weight-bar">
+        const info = STRATEGY_DESC[name];
+        const tagsHTML = info ? info.tags.map(t => `<span class="strat-tag">${t}</span>`).join("") : "";
+        const descHTML = info ? `<div class="strat-detail" id="detail-${name}">
+            <div class="strat-detail-label">${info.label}</div>
+            <div class="strat-detail-desc">${info.desc}</div>
+            <div class="strat-detail-tags">${tagsHTML}</div>
+        </div>` : "";
+        container.innerHTML += `<div class="weight-bar" onclick="toggleDetail('${name}')" style="cursor:pointer">
             <span class="name">${name.replace(/_/g, " ")}</span>
             <div class="bar"><div class="bar-fill" style="width:${pct}%;background:${color}"></div></div>
             <span class="pct">${pct}%</span>
-        </div>`;
+            <span class="expand-icon" id="icon-${name}">▸</span>
+        </div>${descHTML}`;
     }
+}
+
+function toggleDetail(name) {
+    const el = document.getElementById(`detail-${name}`);
+    const icon = document.getElementById(`icon-${name}`);
+    if (!el) return;
+    const isOpen = el.classList.toggle("open");
+    icon.textContent = isOpen ? "▾" : "▸";
 }
 
 async function updateStrategyPerf() {

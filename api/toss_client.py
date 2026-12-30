@@ -1,3 +1,9 @@
+"""토스증권 Open API REST 클라이언트.
+
+OAuth 2.0 Client Credentials 인증, 그룹별 rate limiting,
+주문/시세/캘린더/잔고 API를 래핑한다.
+주의: 토큰은 클라이언트당 1개만 유효 — 새 토큰 발급 시 기존 토큰 폐기됨.
+"""
 from __future__ import annotations
 
 import time
@@ -161,6 +167,14 @@ class TossClient:
                     last_exc = TossAPIError("rate-limit-exceeded", "429", status=429)
                     continue
 
+                if resp.status_code == 401:
+                    logger.warning("Token expired (401) on %s, refreshing token (attempt %d/%d)", path, attempt, _MAX_RETRIES)
+                    self._token = None
+                    self._token_expires_at = 0
+                    self._ensure_token()
+                    last_exc = TossAPIError("token-expired", "401", status=401)
+                    continue
+
                 if resp.status_code >= 500:
                     delay = _RETRY_BASE_DELAY * (2 ** (attempt - 1))
                     logger.warning("Server error %d on %s, retry in %.1fs (attempt %d/%d)", resp.status_code, path, delay, attempt, _MAX_RETRIES)
@@ -227,12 +241,26 @@ class TossClient:
     # ── 시세 ──────────────────────────────────────────────
 
     def get_price(self, symbol: str) -> dict:
-        body = self._request("GET", "/api/v1/prices", params={"symbol": symbol, "market": "us"})
-        return body["result"]
+        body = self._request("GET", "/api/v1/prices", params={"symbols": symbol, "market": "us"})
+        result = body["result"]
+        return result[0] if isinstance(result, list) else result
 
     def get_candles(self, symbol: str, interval: str = "1m", count: int = 60) -> list:
         body = self._request("GET", "/api/v1/candles", params={"symbol": symbol, "market": "us", "interval": interval, "count": count})
-        return body["result"]
+        raw = body["result"].get("candles", [])
+        candles = [
+            {
+                "timestamp": c["timestamp"],
+                "open": float(c["openPrice"]),
+                "high": float(c["highPrice"]),
+                "low": float(c["lowPrice"]),
+                "close": float(c["closePrice"]),
+                "volume": int(c.get("volume", 0)),
+            }
+            for c in raw
+        ]
+        candles.sort(key=lambda c: c["timestamp"])
+        return candles
 
     def get_orderbook(self, symbol: str) -> dict:
         body = self._request("GET", "/api/v1/orderbook", params={"symbol": symbol, "market": "us"})
@@ -244,22 +272,27 @@ class TossClient:
 
     # ── 랭킹 / 종목 검색 ─────────────────────────────────
 
-    def get_rankings(self, sort_by: str = "tradingValue", count: int = 50) -> list:
-        body = self._request("GET", "/api/v1/rankings", params={"market": "us", "sortBy": sort_by, "count": count})
-        return body["result"]
+    def get_rankings(self, rank_type: str = "MARKET_TRADING_AMOUNT") -> list:
+        body = self._request("GET", "/api/v1/rankings", params={
+            "marketCountry": "US", "type": rank_type, "duration": "1d",
+        })
+        return body["result"]["rankings"]
 
     # ── 계좌 ──────────────────────────────────────────────
 
-    def get_holdings(self) -> list:
+    def get_holdings(self) -> dict:
         body = self._request("GET", "/api/v1/holdings", need_account=True, params={"market": "us"})
         return body["result"]
 
+    def get_holding_items(self) -> list:
+        return self.get_holdings().get("items", [])
+
     def get_buying_power(self) -> dict:
-        body = self._request("GET", "/api/v1/buying-power", need_account=True, params={"market": "us"})
+        body = self._request("GET", "/api/v1/buying-power", need_account=True, params={"currency": "USD"})
         return body["result"]
 
     def get_exchange_rate(self) -> float:
-        body = self._request("GET", "/api/v1/exchange-rate")
+        body = self._request("GET", "/api/v1/exchange-rate", params={"baseCurrency": "USD", "quoteCurrency": "KRW"})
         return float(body["result"]["rate"])
 
     # ── 주문 ──────────────────────────────────────────────
@@ -268,29 +301,37 @@ class TossClient:
         self,
         symbol: str,
         side: str,
-        quantity: int,
+        quantity: float = 0,
         order_type: str = "MARKET",
         price: float | None = None,
+        order_amount: float | None = None,
     ) -> dict:
         body_data = {
             "market": "us",
             "symbol": symbol,
             "side": side.upper(),
             "orderType": order_type.upper(),
-            "quantity": quantity,
         }
+        if order_amount is not None:
+            body_data["orderAmount"] = str(round(order_amount, 2))
+        else:
+            body_data["quantity"] = round(quantity, 6)
         if price is not None and order_type.upper() == "LIMIT":
             body_data["price"] = str(price)
 
         result = self._request("POST", "/api/v1/orders", need_account=True, json=body_data)
         order = result["result"]
-        logger.info("Order placed: %s %s %s x%d → %s", side, symbol, order_type, quantity, order)
+        logger.info("Order placed: %s %s %s amount=$%s qty=%s → %s",
+                     side, symbol, order_type, order_amount, quantity, order)
         return order
 
-    def buy_market(self, symbol: str, quantity: int) -> dict:
+    def buy_market_amount(self, symbol: str, amount_usd: float) -> dict:
+        return self.place_order(symbol, "BUY", order_type="MARKET", order_amount=amount_usd)
+
+    def buy_market(self, symbol: str, quantity: float) -> dict:
         return self.place_order(symbol, "BUY", quantity, "MARKET")
 
-    def sell_market(self, symbol: str, quantity: int) -> dict:
+    def sell_market(self, symbol: str, quantity: float) -> dict:
         return self.place_order(symbol, "SELL", quantity, "MARKET")
 
     def cancel_order(self, order_id: str) -> dict:
@@ -307,9 +348,24 @@ class TossClient:
         body = self._request("GET", "/api/v1/market-calendar/US")
         return body["result"]
 
+    _last_market_open: bool = False
+
     def is_market_open(self) -> bool:
+        from datetime import datetime, timezone
         try:
             cal = self.get_us_market_calendar()
-            return cal.get("isOpen", False)
-        except Exception:
+            now = datetime.now(timezone.utc)
+            for key in ("today", "previousBusinessDay"):
+                rm = cal.get(key, {}).get("regularMarket")
+                if not rm:
+                    continue
+                start = datetime.fromisoformat(rm["startTime"])
+                end = datetime.fromisoformat(rm["endTime"])
+                if start <= now.astimezone(start.tzinfo) <= end:
+                    self._last_market_open = True
+                    return True
+            self._last_market_open = False
             return False
+        except Exception as e:
+            logger.warning("is_market_open API error: %s, keeping previous state: %s", e, self._last_market_open)
+            return self._last_market_open

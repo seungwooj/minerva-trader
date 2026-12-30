@@ -1,3 +1,7 @@
+"""Claude CLI 분석 에이전트.
+
+포스트마켓에 거래 데이터를 Claude CLI에 전달하여 AI 분석 리포트를 생성.
+"""
 from __future__ import annotations
 
 import json

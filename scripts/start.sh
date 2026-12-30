@@ -15,5 +15,9 @@ if [ ! -f ".env" ]; then
     exit 1
 fi
 
+# Kill any existing instances
+pkill -9 -f "main.py" 2>/dev/null
+sleep 1
+
 echo "Starting Minerva Trader..."
 python main.py 2>&1 | tee -a logs/minerva.log

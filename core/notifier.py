@@ -1,8 +1,16 @@
+"""Slack 알림 발송기.
+
+메시지 중복 방지(쓰로틀링), 에러 배칭(10초 버퍼), 자동 복구 로그 등을 관리.
+Bot Token 방식 우선, Webhook 폴백.
+"""
 from __future__ import annotations
 
+import time
 import logging
+import threading
 import requests
-from config import SLACK_WEBHOOK_URL, SLACK_CHANNEL
+from collections import defaultdict
+from config import SLACK_WEBHOOK_URL, SLACK_CHANNEL, DASHBOARD_EXTERNAL_URL
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +29,28 @@ try:
 except ImportError:
     pass
 
+ERROR_TRANSLATIONS = {
+    "fractional-quantity-outside-regular-hours": "소수점 주문 시간 초과 (05:00 이후 불가)",
+    "insufficient-buying-power": "매수 가능 금액 부족",
+    "market-closed": "장 마감 상태",
+    "rate-limit-exceeded": "API 호출 한도 초과",
+    "invalid-quantity": "주문 수량 오류",
+}
+
 
 class Notifier:
-    """Slack 알림 — Bot Token 방식(우선) 또는 Webhook 방식."""
+    """Slack 알림 — 쓰로틀링, 에러 배치, 메시지 포맷 개선."""
+
+    def __init__(self):
+        self._last_sent: dict[str, float] = {}
+        self._error_buffer: list[dict] = []
+        self._error_flush_timer: threading.Timer | None = None
+        self._error_lock = threading.Lock()
+        self._market_open_notified = False
+        self._prev_heartbeat_key = ""
+        self._healing_daily: list[str] = []
+
+    # ── transport ─────────────────────────────────────────
 
     def _send_slack(self, text: str):
         if SLACK_BOT_TOKEN and SLACK_CHANNEL_ID:
@@ -31,7 +58,7 @@ class Notifier:
         elif SLACK_WEBHOOK_URL:
             self._send_via_webhook(text)
         else:
-            logger.warning("Slack not configured (need BOT_TOKEN+CHANNEL_ID or WEBHOOK_URL)")
+            logger.warning("Slack not configured")
 
     def _send_via_bot(self, text: str):
         try:
@@ -59,44 +86,254 @@ class Notifier:
         except Exception as e:
             logger.error("Slack webhook error: %s", e)
 
-    def notify_trade(self, side: str, symbol: str, quantity: int, price: float, strategies: list[str], reason: str):
-        emoji = ":chart_with_upwards_trend:" if side == "BUY" else ":chart_with_downwards_trend:"
-        strats = ", ".join(strategies) if strategies else "N/A"
+    # ── throttle ──────────────────────────────────────────
+
+    def _should_send(self, key: str, cooldown_sec: int) -> bool:
+        now = time.monotonic()
+        last = self._last_sent.get(key, 0)
+        if now - last < cooldown_sec:
+            return False
+        self._last_sent[key] = now
+        return True
+
+    # ── error batching ────────────────────────────────────
+
+    def _queue_error(self, category: str, symbol: str, detail: str):
+        with self._error_lock:
+            self._error_buffer.append({
+                "category": category,
+                "symbol": symbol,
+                "detail": detail,
+                "time": time.time(),
+            })
+            if len(self._error_buffer) >= 5:
+                self._flush_errors()
+            elif not self._error_flush_timer or not self._error_flush_timer.is_alive():
+                self._error_flush_timer = threading.Timer(10.0, self._flush_errors)
+                self._error_flush_timer.daemon = True
+                self._error_flush_timer.start()
+
+    def _flush_errors(self):
+        with self._error_lock:
+            if not self._error_buffer:
+                return
+            errors = list(self._error_buffer)
+            self._error_buffer.clear()
+
+        by_detail: dict[str, list[str]] = defaultdict(list)
+        for e in errors:
+            by_detail[e["detail"]].append(e["symbol"])
+
+        lines = []
+        for detail, symbols in by_detail.items():
+            sym_text = ", ".join(symbols[:5])
+            if len(symbols) > 5:
+                sym_text += f" 외 {len(symbols) - 5}개"
+            lines.append(f"  • {sym_text} — {detail}")
+
+        needs_manual = any("수동 매도" in d or "불가" in d for d in by_detail)
+        text = f":warning: *에러 {len(errors)}건*\n" + "\n".join(lines)
+        if needs_manual:
+            text += f"\n:point_right: 수동 매도 필요: {DASHBOARD_EXTERNAL_URL}"
+        self._send_slack(text)
+
+    # ── public: 장 상태 (INFO) ────────────────────────────
+
+    def notify_market_ready(self, strategies: list[str], disabled: set, balance: str = ""):
+        if not self._should_send("market_ready", 3600):
+            return
+        active = [s for s in strategies if s not in disabled]
+        off = [s for s in strategies if s in disabled]
+        text = f":large_green_circle: *장 준비 완료*"
+        text += f" | 전략 {len(active)}개 활성"
+        if off:
+            text += f" ({', '.join(off)} OFF)"
+        if balance:
+            text += f" | 잔고 {balance}"
+        self._send_slack(text)
+
+    def notify_trading_start(self, end_time: str, stock_count: int):
+        if self._market_open_notified:
+            return
+        self._market_open_notified = True
         text = (
-            f"{emoji} *{side}* `{symbol}` x{quantity} @ ${price:.2f}\n"
-            f"Strategies: {strats}\n"
-            f"Reason: {reason}"
+            f":chart_with_upwards_trend: *거래 시작* | ~{end_time}\n"
+            f"워밍업 30분 | {stock_count}종목 감시"
         )
         self._send_slack(text)
 
-    def notify_stop_loss(self, symbol: str, entry_price: float, exit_price: float, pnl_pct: float):
+    def notify_market_closed(self, next_date: str = ""):
+        self._market_open_notified = False
+        if next_date:
+            self._send_slack(f":calendar: *휴장* | 다음 거래일: {next_date}")
+
+    # ── public: 거래 (INFO) ───────────────────────────────
+
+    def notify_trade(self, side: str, symbol: str, quantity, price: float,
+                     strategies: list[str], reason: str,
+                     position_count: int = 0, max_positions: int = 10,
+                     daily_pnl: float = 0):
+        if side == "BUY":
+            strat = strategies[0] if strategies else "N/A"
+            cost = quantity * price if isinstance(quantity, (int, float)) else 0
+            text = (
+                f":chart_with_upwards_trend: *BUY* `{symbol}` x{quantity} @ ${price:.2f}"
+                f" (${cost:.0f})\n"
+                f"전략: {strat} | 보유: {position_count}/{max_positions}"
+            )
+        else:
+            pnl_text = f" | 오늘 P&L: ${daily_pnl:+.2f}" if daily_pnl else ""
+            text = (
+                f":chart_with_downwards_trend: *SELL* `{symbol}` x{quantity} @ ${price:.2f}\n"
+                f"사유: {reason} | 보유: {position_count}/{max_positions}{pnl_text}"
+            )
+        self._send_slack(text)
+
+    def notify_stop_loss(self, symbol: str, entry_price: float, exit_price: float,
+                         pnl_pct: float, position_count: int = 0, daily_pnl: float = 0):
+        key = f"stop_loss_{symbol}"
+        if not self._should_send(key, 300):
+            logger.info("Throttled stop_loss alert for %s", symbol)
+            return
+        pnl_text = f" | 오늘 P&L: ${daily_pnl:+.2f}" if daily_pnl else ""
         text = (
-            f":rotating_light: *STOP LOSS* `{symbol}`\n"
-            f"Entry: ${entry_price:.2f} → Exit: ${exit_price:.2f} ({pnl_pct*100:.2f}%)"
+            f":rotating_light: *손절* `{symbol}` {pnl_pct*100:.1f}%\n"
+            f"${entry_price:.2f} → ${exit_price:.2f} | 보유: {position_count}{pnl_text}"
         )
         self._send_slack(text)
 
-    def notify_force_close(self, positions_closed: int):
-        self._send_slack(f":clock3: *장 종료 전 강제 청산* {positions_closed}개 포지션 정리 완료")
+    # ── public: 마감 (INFO) ───────────────────────────────
 
-    def notify_daily_report(self, summary: dict):
+    def notify_closing_warning(self, position_count: int, minutes_left: int):
+        text = (
+            f":clock3: *마감 준비* | 보유 {position_count}종목 → "
+            f"{minutes_left}분 후 청산 예정"
+        )
+        self._send_slack(text)
+
+    def notify_force_close(self, sold: int, failed: list[str] | None = None,
+                           realized_pnl: float = 0):
+        if failed:
+            text = (
+                f":clock3: *마감 청산* | {sold}개 성공, {len(failed)}개 실패"
+                f" ({', '.join(failed)})\n"
+                f":point_right: 수동 매도 필요: {DASHBOARD_EXTERNAL_URL}"
+            )
+        else:
+            text = (
+                f":white_check_mark: *마감 청산 완료* | {sold}개 포지션 정리"
+                f" | 실현 P&L: ${realized_pnl:+.2f}"
+            )
+        self._send_slack(text)
+
+    # ── public: 리포트 (INFO) ─────────────────────────────
+
+    def notify_daily_report(self, summary: dict, strategy_breakdown: str = ""):
         pnl = summary.get("net_pnl", 0)
         pnl_emoji = ":moneybag:" if pnl >= 0 else ":money_with_wings:"
         wr = summary.get("win_rate", 0) * 100
         text = (
             f"{pnl_emoji} *일일 리포트*\n"
-            f"총 거래: {summary.get('total', 0)}건\n"
-            f"승/패: {summary.get('wins', 0)}W / {summary.get('losses', 0)}L\n"
-            f"승률: {wr:.1f}%\n"
+            f"거래: {summary.get('total', 0)}건"
+            f" ({summary.get('wins', 0)}W / {summary.get('losses', 0)}L,"
+            f" {wr:.1f}%)\n"
             f"순수익: ${pnl:.2f} ({summary.get('net_pnl_pct', 0)*100:.2f}%)"
         )
+        if strategy_breakdown:
+            text += f"\n{strategy_breakdown}"
+        if self._healing_daily:
+            text += "\n:hospital: *시스템 상태*: " + ", ".join(self._healing_daily)
+            self._healing_daily.clear()
+        text += f"\n:clipboard: {DASHBOARD_EXTERNAL_URL}/review"
         self._send_slack(text)
-
-    def notify_error(self, message: str):
-        self._send_slack(f":warning: *Error*: {message}")
-
-    def notify_system(self, message: str):
-        self._send_slack(f":robot_face: {message}")
 
     def notify_analyst_report(self, report: str):
         self._send_slack(f":brain: *Analyst Report*\n{report[:2000]}")
+
+    def notify_proposal(self, changes: list[str]):
+        changes_text = "\n".join(f"  • {c}" for c in changes)
+        text = (
+            f":scales: *전략 가중치 변경 제안*\n"
+            f"{changes_text}\n\n"
+            f":point_right: 승인 페이지에서 확인해주세요:\n"
+            f"{DASHBOARD_EXTERNAL_URL}/review"
+        )
+        self._send_slack(text)
+
+    # ── public: 에러 (배치) ───────────────────────────────
+
+    def notify_error(self, message: str, symbol: str = "", batch: bool = True):
+        translated = message
+        for code, kr in ERROR_TRANSLATIONS.items():
+            if code in message:
+                translated = kr
+                break
+
+        if batch and symbol:
+            self._queue_error("error", symbol, translated)
+        else:
+            if not self._should_send(f"error_{hash(message) % 10000}", 300):
+                logger.info("Throttled error: %s", message[:80])
+                return
+            self._send_slack(f":warning: *에러*: {translated}")
+
+    def notify_critical(self, message: str):
+        self._send_slack(f":rotating_light: *긴급* {message}\n:point_right: {DASHBOARD_EXTERNAL_URL}")
+
+    # ── public: 시스템 (DEBUG — 로그만) ───────────────────
+
+    def notify_system(self, message: str):
+        logger.info("[system] %s", message)
+
+    # ── public: 하트비트 (변화 시만) ──────────────────────
+
+    def notify_heartbeat(self, scan_count: int, positions: list[dict],
+                         daily_pnl: float = 0, force: bool = False):
+        pos_text = ", ".join(
+            f"{p['symbol']} {p.get('pnl_pct', 0)*100:+.1f}%"
+            for p in positions[:5]
+        ) if positions else "없음"
+        key = f"{len(positions)}_{pos_text}"
+
+        if not force and key == self._prev_heartbeat_key:
+            return
+        self._prev_heartbeat_key = key
+
+        text = (
+            f":heartbeat: {scan_count}회 스캔 | 보유 {len(positions)}개"
+            f" ({pos_text}) | P&L: ${daily_pnl:+.2f}"
+        )
+        self._send_slack(text)
+
+    # ── public: 자동 치유 ─────────────────────────────────
+
+    def notify_healing_silent(self, action: str):
+        self._healing_daily.append(action)
+        logger.info("[healing] %s", action)
+
+    def notify_healing_escalation(self, problem: str, attempt: int, max_attempts: int):
+        text = (
+            f":wrench: *자동 진단 시작*\n"
+            f"문제: {problem}\n"
+            f"Claude CLI 분석 중... (오늘 {attempt}/{max_attempts}회차)"
+        )
+        self._send_slack(text)
+
+    def notify_healing_complete(self, cause: str, fix: str):
+        text = (
+            f":white_check_mark: *자동 수정 완료*\n"
+            f"원인: {cause}\n"
+            f"수정: {fix}\n봇 재시작 완료"
+        )
+        self._send_slack(text)
+
+    def notify_healing_failed(self, problem: str):
+        self.notify_critical(
+            f"자동 수정 실패 — 수동 조치 필요\n문제: {problem}"
+        )
+
+    def reset_daily(self):
+        self._market_open_notified = False
+        self._healing_daily.clear()
+        self._last_sent.clear()
+        self._prev_heartbeat_key = ""

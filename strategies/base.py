@@ -1,3 +1,4 @@
+"""전략 기반 클래스와 Signal 데이터 모델."""
 from __future__ import annotations
 
 from dataclasses import dataclass

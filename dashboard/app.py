@@ -1,5 +1,6 @@
+import json
 import logging
-from flask import Flask, render_template, jsonify
+from flask import Flask, render_template, jsonify, request
 from core.database import TradeDB, get_conn
 
 app = Flask(__name__)
@@ -81,6 +82,18 @@ def api_system_status():
     return jsonify(get_system_status())
 
 
+@app.route("/api/health")
+@_safe
+def api_health():
+    from main import get_health, get_system_status
+    health = get_health()
+    if health:
+        data = health.get_stats()
+        data["system"] = get_system_status()
+        return jsonify(data)
+    return jsonify({"error": "Health monitor not initialized"}), 503
+
+
 @app.route("/api/config")
 @_safe
 def api_config():
@@ -114,6 +127,151 @@ def api_config():
         "max_strategy_weight": MAX_STRATEGY_WEIGHT,
         "strategy_off_threshold": STRATEGY_OFF_THRESHOLD,
     })
+
+
+@app.route("/review")
+def review_page():
+    return render_template("review.html")
+
+
+@app.route("/daily-review")
+def daily_review_page():
+    return render_template("daily_review.html")
+
+
+@app.route("/api/daily-review/<date>")
+@_safe
+def api_daily_review(date):
+    from pathlib import Path
+    reviews_dir = Path(__file__).parent.parent / "reviews"
+    # executive summary 우선 로드
+    summary_file = reviews_dir / f"{date}_summary.md"
+    full_review_file = None
+    for f in sorted(reviews_dir.glob(f"{date}*_review.md"), reverse=True):
+        full_review_file = f
+        break
+    if not summary_file.exists() and not full_review_file:
+        return jsonify({"error": "No review found for this date"}), 404
+    summary = summary_file.read_text(encoding="utf-8") if summary_file.exists() else None
+    full_review = full_review_file.read_text(encoding="utf-8") if full_review_file else None
+    return jsonify({
+        "date": date,
+        "summary": summary,
+        "full_review": full_review,
+        "content": summary or full_review,
+    })
+
+
+@app.route("/api/daily-reviews")
+@_safe
+def api_daily_reviews_list():
+    from pathlib import Path
+    reviews_dir = Path(__file__).parent.parent / "reviews"
+    if not reviews_dir.exists():
+        return jsonify([])
+    files = sorted(reviews_dir.glob("*.md"), reverse=True)
+    return jsonify([{"date": f.stem.split("_")[0], "filename": f.name} for f in files])
+
+
+@app.route("/api/review-actions/<date>")
+@_safe
+def api_review_actions(date):
+    actions = db.get_review_actions(date)
+    return jsonify(actions)
+
+
+@app.route("/api/review-actions/<int:action_id>/approve", methods=["POST"])
+@_safe
+def api_approve_review_action(action_id):
+    db.resolve_review_action(action_id, "approved")
+    return jsonify({"result": "approved", "id": action_id})
+
+
+@app.route("/api/review-actions/<int:action_id>/reject", methods=["POST"])
+@_safe
+def api_reject_review_action(action_id):
+    db.resolve_review_action(action_id, "rejected")
+    return jsonify({"result": "rejected", "id": action_id})
+
+
+@app.route("/api/review-actions/<date>/approve-all", methods=["POST"])
+@_safe
+def api_approve_all_review_actions(date):
+    actions = db.get_review_actions(date)
+    approved = 0
+    for a in actions:
+        if a["status"] == "pending":
+            db.resolve_review_action(a["id"], "approved")
+            approved += 1
+    return jsonify({"result": "approved_all", "count": approved})
+
+
+@app.route("/api/proposal")
+@_safe
+def api_proposal():
+    proposal = db.get_pending_proposal()
+    if not proposal:
+        return jsonify({"status": "none"})
+    proposal["current_weights"] = json.loads(proposal["current_weights"])
+    proposal["proposed_weights"] = json.loads(proposal["proposed_weights"])
+    return jsonify(proposal)
+
+
+@app.route("/api/proposal/<int:pid>/approve", methods=["POST"])
+@_safe
+def api_approve(pid):
+    proposal = db.get_pending_proposal()
+    if not proposal or proposal["id"] != pid:
+        return jsonify({"error": "No matching pending proposal"}), 404
+    proposed = json.loads(proposal["proposed_weights"])
+    db.save_strategy_weights(proposed)
+    db.resolve_proposal(pid, "approved")
+    from main import get_aggregator
+    agg = get_aggregator()
+    if agg:
+        agg.update_weights(proposed)
+    return jsonify({"result": "approved", "weights": proposed})
+
+
+@app.route("/api/proposal/<int:pid>/reject", methods=["POST"])
+@_safe
+def api_reject(pid):
+    proposal = db.get_pending_proposal()
+    if not proposal or proposal["id"] != pid:
+        return jsonify({"error": "No matching pending proposal"}), 404
+    db.resolve_proposal(pid, "rejected")
+    return jsonify({"result": "rejected"})
+
+
+@app.route("/api/proxy/holdings")
+@_safe
+def api_proxy_holdings():
+    """봇의 토큰을 사용해 보유종목 조회 (별도 토큰 발급 불필요)."""
+    from main import get_client
+    client = get_client()
+    if not client:
+        return jsonify({"error": "Bot not running"}), 503
+    return jsonify(client.get_holding_items())
+
+
+@app.route("/api/proxy/buying-power")
+@_safe
+def api_proxy_buying_power():
+    from main import get_client
+    client = get_client()
+    if not client:
+        return jsonify({"error": "Bot not running"}), 503
+    return jsonify(client.get_buying_power())
+
+
+@app.route("/api/proxy/market-calendar")
+@_safe
+def api_proxy_calendar():
+    from main import get_client
+    client = get_client()
+    if not client:
+        return jsonify({"error": "Bot not running"}), 503
+    return jsonify(client.get_us_market_calendar())
 
 
 def run_dashboard(host="0.0.0.0", port=8080):
