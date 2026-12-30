@@ -215,9 +215,16 @@ class MinervaTrader:
         return ok
 
     def _shutdown(self):
+        from config import OVERNIGHT_HOLD_ENABLED
         _status["market_open"] = False
         self.orchestrator.stop_all()
-        self.executor.close_all_positions("shutdown")
+        if not OVERNIGHT_HOLD_ENABLED:
+            self.executor.close_all_positions("shutdown")
+        else:
+            positions = self.executor.db.get_positions()
+            symbols = [p["symbol"] for p in positions]
+            logger.info("Shutdown with overnight hold: keeping %d positions %s", len(positions), symbols)
+            self.notifier.notify_system(f"Minerva Trader stopped (keeping {len(positions)} positions: {', '.join(symbols)})")
         self.notifier.notify_system("Minerva Trader stopped")
         logger.info("=== Minerva Trader stopped ===")
 

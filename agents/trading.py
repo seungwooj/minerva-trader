@@ -80,6 +80,7 @@ class TradingAgent(BaseAgent):
                     notifier.notify_trading_start(end_str, 100)
                     self.emit("market_open")
                     self._update_exchange_rate()
+                    self._evaluate_overnight_positions()
                     return
 
             # 아직 안 열렸으면 다음 개장 시각 결정
