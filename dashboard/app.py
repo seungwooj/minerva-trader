@@ -222,16 +222,32 @@ def api_daily_review(date):
     if not existing:
         recs = []
         in_rec = False
+        current_priority = "medium"
+        prio_map = {"critical": "critical", "high": "high", "medium": "medium"}
         for line in content.split("\n"):
             if re.match(r"^#{1,3}\s.*개선\s*권고", line):
                 in_rec = True
                 continue
-            if in_rec and re.match(r"^#{1,3}\s", line):
+            if in_rec and re.match(r"^#{1,2}\s", line) and "개선" not in line and "Critical" not in line and "High" not in line and "Medium" not in line:
                 break
             if in_rec:
-                m = re.match(r"^(\d+)\.\s*\*\*(.+?)\*\*\s*[:\-—]\s*(.+)", line)
+                prio_match = re.match(r"^###\s*(Critical|High|Medium)", line, re.IGNORECASE)
+                if prio_match:
+                    current_priority = prio_map.get(prio_match.group(1).lower(), "medium")
+                    continue
+                m = re.match(r"^-\s*\*\*#?(\d+)\*\*\s*(.+)", line)
+                if not m:
+                    m = re.match(r"^(\d+)\.\s*\*\*(.+?)\*\*\s*[:\-—]\s*(.+)", line)
+                    if m:
+                        recs.append({"action_key": f"rec_{m.group(1)}", "title": m.group(2).strip(), "description": m.group(3).strip(), "priority": current_priority})
+                        continue
                 if m:
-                    recs.append({"action_key": f"rec_{m.group(1)}", "title": m.group(2).strip(), "description": m.group(3).strip(), "priority": "high"})
+                    num = m.group(1)
+                    rest = m.group(2).strip()
+                    parts = re.split(r"\s*[—\-]\s*", rest, maxsplit=1)
+                    title = parts[0].strip()
+                    desc = parts[1].strip() if len(parts) > 1 else title
+                    recs.append({"action_key": f"rec_{num}", "title": title, "description": desc, "priority": current_priority})
         if recs:
             db.save_review_actions(date, recs)
 
