@@ -249,7 +249,7 @@ class Notifier:
         if self._healing_daily:
             text += "\n:hospital: *시스템 상태*: " + ", ".join(self._healing_daily)
             self._healing_daily.clear()
-        text += f"\n:clipboard: {DASHBOARD_EXTERNAL_URL}/review"
+        text += f"\n:clipboard: {DASHBOARD_EXTERNAL_URL}"
         self._send_slack(text)
 
     def notify_analyst_report(self, report: str):
@@ -260,8 +260,8 @@ class Notifier:
         text = (
             f":scales: *전략 가중치 변경 제안*\n"
             f"{changes_text}\n\n"
-            f":point_right: 승인 페이지에서 확인해주세요:\n"
-            f"{DASHBOARD_EXTERNAL_URL}/review"
+            f":point_right: 대시보드에서 확인해주세요:\n"
+            f"{DASHBOARD_EXTERNAL_URL}"
         )
         self._send_slack(text)
 

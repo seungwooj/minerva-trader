@@ -18,7 +18,7 @@ document.querySelectorAll(".tab").forEach(btn => {
         document.getElementById(`tab-${tab}`).classList.add("active");
         currentTab = tab;
         if (tab === "trades") loadTradeHistory();
-        if (tab === "strategies") { updateWeights(); updateStrategyPerf(); updateAnalystReports(); }
+        if (tab === "strategies") updateStrategyPerf();
         if (tab === "review") loadReviewDates();
     });
 });
@@ -257,37 +257,6 @@ const STRATEGY_DESC = {
     rsi_momentum: { label: "RSI Momentum", desc: "RSI oversold bounce momentum strategy.", tags: ["Momentum", "Dip-buy"] },
 };
 
-async function updateWeights() {
-    const data = await fetchJSON("/api/weights");
-    const container = document.getElementById("weights-container");
-    container.innerHTML = "";
-    for (const [name, weight] of Object.entries(data)) {
-        const pct = (weight * 100).toFixed(0);
-        const color = STRATEGY_COLORS[name] || "#6b7280";
-        const info = STRATEGY_DESC[name];
-        const tagsHTML = info ? info.tags.map(t => `<span class="strat-tag">${t}</span>`).join("") : "";
-        const descHTML = info ? `<div class="strat-detail" id="detail-${name}">
-            <div class="strat-detail-label">${info.label}</div>
-            <div class="strat-detail-desc">${info.desc}</div>
-            <div class="strat-detail-tags">${tagsHTML}</div>
-        </div>` : "";
-        container.innerHTML += `<div class="weight-bar" onclick="toggleDetail('${name}')" style="cursor:pointer">
-            <span class="name">${name.replace(/_/g, " ")}</span>
-            <div class="bar"><div class="bar-fill" style="width:${pct}%;background:${color}"></div></div>
-            <span class="pct">${pct}%</span>
-            <span class="expand-icon" id="icon-${name}">&#9656;</span>
-        </div>${descHTML}`;
-    }
-}
-
-function toggleDetail(name) {
-    const el = document.getElementById(`detail-${name}`);
-    const icon = document.getElementById(`icon-${name}`);
-    if (!el) return;
-    const isOpen = el.classList.toggle("open");
-    icon.innerHTML = isOpen ? "&#9662;" : "&#9656;";
-}
-
 async function updateStrategyPerf() {
     const data = await fetchJSON("/api/strategy-performance");
     const tbody = document.querySelector("#strategy-table tbody");
@@ -311,19 +280,6 @@ async function updateStrategyPerf() {
             <td class="${pnlClass}">${avgPnl}%</td>
             <td>${total}</td>
         </tr>`;
-    }
-}
-
-async function updateAnalystReports() {
-    const data = await fetchJSON("/api/analyst-reports");
-    const container = document.getElementById("analyst-reports");
-    if (!data.length) { container.innerHTML = '<p class="muted">No reports yet</p>'; return; }
-    container.innerHTML = "";
-    for (const r of data) {
-        container.innerHTML += `<div class="report-item">
-            <div class="report-date">${r.report_date}</div>
-            <div class="report-text">${(r.analysis || "").replace(/</g, "&lt;")}</div>
-        </div>`;
     }
 }
 
@@ -353,49 +309,202 @@ async function loadReviewDates() {
     if (select.value) loadReview(select.value);
 }
 
+function splitSections(md) {
+    const secs = {};
+    let cur = null;
+    for (const line of md.split("\n")) {
+        const h2 = line.match(/^##\s+(.+)/);
+        if (h2) { cur = h2[1].trim(); secs[cur] = []; continue; }
+        if (cur) secs[cur].push(line);
+    }
+    for (const k of Object.keys(secs)) secs[k] = secs[k].join("\n").trim();
+    return secs;
+}
+
+function extractKPI(md) {
+    const pnl = md.match(/순 P&L.*?\*\*(.+?)\*\*/);
+    const trades = md.match(/총 거래.*?(\d+)건/);
+    const wl = md.match(/(\d+)승\s+(\d+)패/);
+    const overnight = md.match(/(\d+)건 오버나잇/);
+    const commission = md.match(/수수료.*?\*\*\$?([\d.]+)/);
+    return {
+        pnl: pnl ? pnl[1] : "N/A",
+        trades: trades ? trades[1] : "0",
+        wins: wl ? wl[1] : "0",
+        losses: wl ? wl[2] : "0",
+        overnight: overnight ? overnight[1] : "0",
+        commission: commission ? "$" + commission[1] : "N/A",
+    };
+}
+
+function extractStrategies(md) {
+    const strats = [];
+    const stratSection = md.match(/## 전략별 성과\n([\s\S]*?)(?=\n---|\n## )/);
+    if (!stratSection) return strats;
+    const block = stratSection[1];
+    const re = /###\s+(.+?)\s*\((\d+)건/g;
+    let m;
+    while ((m = re.exec(block)) !== null) {
+        const name = m[1];
+        const count = parseInt(m[2]);
+        const sub = block.substring(m.index, block.indexOf("\n###", m.index + 1) > 0 ? block.indexOf("\n###", m.index + 1) : block.length);
+        const hasIssue = /문제|과진입|판단 불가/.test(sub);
+        const isGood = /양호|궁합 좋|성공/.test(sub);
+        const summary = sub.match(/- \*\*(?:문제|제안)\*\*:\s*(.+)/);
+        strats.push({ name, count, status: hasIssue ? (count > 5 ? "bad" : "warn") : isGood ? "good" : "na", note: summary ? summary[1] : "" });
+    }
+    return strats;
+}
+
+function extractNumberedItems(text) {
+    const items = [];
+    const re = /^(\d+)\.\s+\*\*(.+?)\*\*\s*—\s*([\s\S]*?)(?=\n\d+\.\s+\*\*|\n---|\n##|$)/gm;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+        const resolved = /✅/.test(m[3]);
+        items.push({ num: parseInt(m[1]), title: m[2], desc: m[3].trim().replace(/✅.*$/, "").trim(), resolved });
+    }
+    return items;
+}
+
+function extractRecommendations(text) {
+    if (!text) return [];
+    const recs = [];
+    let curPriority = "medium";
+    for (const line of text.split("\n")) {
+        if (/###\s*Critical/i.test(line)) { curPriority = "critical"; continue; }
+        if (/###\s*High/i.test(line)) { curPriority = "high"; continue; }
+        if (/###\s*Medium/i.test(line)) { curPriority = "medium"; continue; }
+        const m = line.match(/^-\s+\*\*#(\d+)\*\*\s+(.+)/);
+        if (m) { recs.push({ num: parseInt(m[1]), priority: curPriority, desc: m[2].replace(/\*\*/g, "") }); continue; }
+        const m2 = line.match(/^-\s+(.+)/);
+        if (m2 && m2[1].trim()) { recs.push({ num: null, priority: curPriority, desc: m2[1].replace(/\*\*/g, "") }); }
+    }
+    return recs;
+}
+
+function renderKPI(kpi) {
+    const pnlClass = kpi.pnl.includes("-") ? "negative" : "positive";
+    const wr = kpi.wins !== "0" || kpi.losses !== "0" ? (parseInt(kpi.wins) / (parseInt(kpi.wins) + parseInt(kpi.losses)) * 100).toFixed(0) + "%" : "0%";
+    return `<div class="kpi-card"><div class="kpi-label">순 P&L</div><div class="kpi-value ${pnlClass}">${kpi.pnl}</div></div>
+        <div class="kpi-card"><div class="kpi-label">승률</div><div class="kpi-value">${wr}</div><div class="kpi-sub">${kpi.wins}W / ${kpi.losses}L</div></div>
+        <div class="kpi-card"><div class="kpi-label">거래</div><div class="kpi-value">${kpi.trades}</div><div class="kpi-sub">${kpi.overnight} overnight</div></div>
+        <div class="kpi-card"><div class="kpi-label">수수료</div><div class="kpi-value">${kpi.commission}</div><div class="kpi-sub">손실 대비 비중</div></div>`;
+}
+
+function renderStrategies(strats) {
+    if (!strats.length) return "";
+    const maxCount = Math.max(...strats.map(s => s.count), 1);
+    const colors = { good: "var(--green)", warn: "var(--yellow)", bad: "var(--red)", na: "var(--text-muted)" };
+    const labels = { good: "양호", warn: "주의", bad: "문제", na: "미평가" };
+    let html = '<div class="card wide"><h2>전략별 성과</h2><div style="display:flex;flex-direction:column;gap:8px">';
+    for (const s of strats) {
+        const pct = (s.count / maxCount * 100).toFixed(0);
+        html += `<div class="strat-card"><span class="strat-name">${s.name}</span><div class="strat-bar"><div class="strat-bar-fill" style="width:${pct}%;background:${colors[s.status]}"></div></div><span class="strat-stats">${s.count}건</span><span class="strat-badge ${s.status}">${labels[s.status]}</span></div>`;
+        if (s.note) html += `<div style="padding:0 16px 4px 112px;font-size:0.75rem;color:var(--text-muted)">${s.note}</div>`;
+    }
+    return html + "</div></div>";
+}
+
+function renderProblems(items) {
+    if (!items.length) return "";
+    let html = '<div class="card wide"><h2>문제 확인</h2><div class="numbered-list">';
+    for (const p of items) {
+        html += `<div class="numbered-item"><span class="item-num">${p.num}</span><div class="item-body"><div class="item-title">${p.title}</div><div class="item-desc">${p.desc}</div></div></div>`;
+    }
+    return html + "</div></div>";
+}
+
+function renderSolutions(items) {
+    if (!items.length) return "";
+    let html = '<div class="card wide"><h2>해결 방안</h2><div class="numbered-list">';
+    for (const s of items) {
+        const badge = s.resolved ? '<span class="sol-badge resolved">해결됨</span>' : '<span class="sol-badge pending">미해결</span>';
+        html += `<div class="numbered-item${s.resolved ? " solved" : ""}"><span class="item-num">${s.num}</span><div class="item-body"><div class="item-title">${s.title} ${badge}</div><div class="item-desc">${s.desc}</div></div></div>`;
+    }
+    return html + "</div></div>";
+}
+
+function renderRecommendations(recs, date) {
+    if (!recs.length) return "";
+    const groups = { critical: [], high: [], medium: [] };
+    for (const r of recs) (groups[r.priority] || groups.medium).push(r);
+    const prioLabel = { critical: "Critical", high: "High", medium: "Medium" };
+    const prioClass = { critical: "critical", high: "high", medium: "medium" };
+    let html = '<div class="card wide"><h2>개선 권고</h2>';
+    for (const [prio, list] of Object.entries(groups)) {
+        if (!list.length) continue;
+        html += `<div class="rec-group"><div class="rec-group-label"><span class="action-priority ${prioClass[prio]}">${prioLabel[prio]}</span></div>`;
+        for (const r of list) {
+            const numTag = r.num ? `<span class="rec-num">#${r.num}</span> ` : "";
+            html += `<div class="rec-item"><div class="rec-info">${numTag}${r.desc}</div><div class="rec-actions"><button class="rec-btn approve" onclick="approveRec('${date}',${r.num},'${r.desc}')">승인</button><button class="rec-btn reject" onclick="rejectRec('${date}',${r.num},'${r.desc}')">거부</button></div></div>`;
+        }
+        html += "</div>";
+    }
+    return html + "</div>";
+}
+
+function renderAnalysis(sections) {
+    const keys = Object.keys(sections).filter(k => /SELL 보류|오버나잇|수수료/.test(k));
+    if (!keys.length) return "";
+    let html = '<button onclick="toggleSection(\'analysis\')" id="analysis-btn" class="toggle-btn">추가 분석 보기 ▼</button><div id="analysis-wrap" class="toggle-wrap">';
+    for (const k of keys) {
+        const rendered = typeof marked !== "undefined" && marked.parse ? marked.parse(sections[k]) : sections[k].replace(/</g, "&lt;").replace(/\n/g, "<br>");
+        html += `<div class="card wide" style="margin-top:12px"><h2>${k}</h2><div class="review-markdown">${rendered}</div></div>`;
+    }
+    return html + "</div>";
+}
+
+async function approveRec(date, num, desc) {
+    try { await fetch(`/api/review-actions/${date}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (e) {}
+    const btn = event.target;
+    btn.closest(".rec-item").style.opacity = "0.5";
+    btn.closest(".rec-actions").innerHTML = '<span class="sol-badge resolved">승인됨</span>';
+}
+
+async function rejectRec(date, num, desc) {
+    try { await fetch(`/api/review-actions/${date}/reject`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (e) {}
+    const btn = event.target;
+    btn.closest(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';
+}
+
+function toggleSection(id) {
+    const wrap = document.getElementById(id + "-wrap");
+    const btn = document.getElementById(id + "-btn");
+    if (!wrap || !btn) return;
+    const open = wrap.classList.toggle("open");
+    btn.textContent = btn.textContent.replace(/[▼▲]/, open ? "▲" : "▼");
+}
+
 async function loadReview(date) {
     if (!date) return;
-    const content = document.getElementById("review-content");
+    const els = ["review-kpi", "review-strategies", "review-problems", "review-solutions", "review-recommendations", "review-analysis-wrap", "review-content"].map(id => document.getElementById(id));
     const empty = document.getElementById("review-empty");
-    const actionsContainer = document.getElementById("review-actions-container");
+    const fullBtn = document.getElementById("full-review-btn");
 
     try {
         const data = await fetchJSON(`/api/daily-review/${date}`);
-        if (data.error) {
-            content.innerHTML = "";
-            empty.style.display = "block";
-            actionsContainer.style.display = "none";
-            return;
-        }
+        if (data.error) { els.forEach(e => { if (e) e.innerHTML = ""; }); empty.style.display = "block"; fullBtn.style.display = "none"; return; }
         empty.style.display = "none";
-        content.innerHTML = typeof marked !== "undefined" && marked.parse
-            ? marked.parse(data.content || "")
-            : (data.content || "").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+        const md = data.content || "";
+        const sections = splitSections(md);
 
-        // Load action items
-        const actions = await fetchJSON(`/api/review-actions/${date}`);
-        if (actions.length) {
-            actionsContainer.style.display = "block";
-            const list = document.getElementById("review-actions-list");
-            list.innerHTML = "";
-            for (const a of actions) {
-                list.innerHTML += `<div class="action-item">
-                    <span class="action-priority ${a.priority}">${a.priority}</span>
-                    <div class="action-info">
-                        <div class="action-title">${a.title}</div>
-                        <div class="action-desc">${a.description || ""}</div>
-                    </div>
-                    <span class="action-status ${a.status}">${a.status}</span>
-                </div>`;
-            }
-        } else {
-            actionsContainer.style.display = "none";
-        }
-    } catch (e) {
-        content.innerHTML = "";
-        empty.style.display = "block";
-        actionsContainer.style.display = "none";
-    }
+        const kpiEl = els[0]; kpiEl.innerHTML = renderKPI(extractKPI(md)); kpiEl.style.gridTemplateColumns = "repeat(4, 1fr)";
+        els[1].innerHTML = renderStrategies(extractStrategies(md));
+
+        const problems = extractNumberedItems(sections["문제 확인"] || "");
+        const solutions = extractNumberedItems(sections["해결 방안"] || "");
+        const recs = extractRecommendations(sections["개선 권고"] || "");
+        els[2].innerHTML = renderProblems(problems);
+        els[3].innerHTML = renderSolutions(solutions);
+        els[4].innerHTML = renderRecommendations(recs, date);
+        els[5].innerHTML = renderAnalysis(sections);
+
+        els[6].innerHTML = typeof marked !== "undefined" && marked.parse ? marked.parse(md) : md.replace(/</g, "&lt;").replace(/\n/g, "<br>");
+        fullBtn.style.display = "inline-block";
+        document.getElementById("full-review-wrap").classList.remove("open");
+        fullBtn.textContent = "상세 리뷰 전문 보기 ▼";
+    } catch (e) { els.forEach(e => { if (e) e.innerHTML = ""; }); empty.style.display = "block"; fullBtn.style.display = "none"; }
 }
 
 // ===== Refresh =====
