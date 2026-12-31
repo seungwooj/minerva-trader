@@ -329,7 +329,7 @@ class TradeDB:
         for a in actions:
             conn.execute(
                 "INSERT OR REPLACE INTO review_actions (review_date, action_key, title, description, priority) VALUES (?, ?, ?, ?, ?)",
-                (review_date, a["key"], a["title"], a.get("description", ""), a.get("priority", "medium")),
+                (review_date, a.get("action_key", a.get("key", "")), a["title"], a.get("description", ""), a.get("priority", "medium")),
             )
         conn.commit()
         conn.close()
