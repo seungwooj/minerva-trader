@@ -437,7 +437,8 @@ function renderRecommendations(recs, date) {
         html += `<div class="rec-group"><div class="rec-group-label"><span class="action-priority ${prioClass[prio]}">${prioLabel[prio]}</span></div>`;
         for (const r of list) {
             const numTag = r.num ? `<span class="rec-num">#${r.num}</span> ` : "";
-            html += `<div class="rec-item"><div class="rec-info">${numTag}${r.desc}</div><div class="rec-actions"><button class="rec-btn approve" onclick="approveRec('${date}',${r.num},'${r.desc}')">승인</button><button class="rec-btn reject" onclick="rejectRec('${date}',${r.num},'${r.desc}')">거부</button></div></div>`;
+            const safeDesc = r.desc.replace(/&/g,"&amp;").replace(/'/g,"&#39;").replace(/"/g,"&quot;");
+            html += `<div class="rec-item"><div class="rec-info">${numTag}${r.desc}</div><div class="rec-actions"><button class="rec-btn approve" onclick="approveRec(event,'${date}',${r.num},'${safeDesc}')">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${r.num},'${safeDesc}')">거부</button></div></div>`;
         }
         html += "</div>";
     }
@@ -455,16 +456,16 @@ function renderAnalysis(sections) {
     return html + "</div>";
 }
 
-async function approveRec(date, num, desc) {
-    try { await fetch(`/api/review-actions/${date}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (e) {}
-    const btn = event.target;
+async function approveRec(e, date, num, desc) {
+    try { await fetch(`/api/review-actions/${date}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (err) {}
+    const btn = e.target;
     btn.closest(".rec-item").style.opacity = "0.5";
     btn.closest(".rec-actions").innerHTML = '<span class="sol-badge resolved">승인됨</span>';
 }
 
-async function rejectRec(date, num, desc) {
-    try { await fetch(`/api/review-actions/${date}/reject`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (e) {}
-    const btn = event.target;
+async function rejectRec(e, date, num, desc) {
+    try { await fetch(`/api/review-actions/${date}/reject`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (err) {}
+    const btn = e.target;
     btn.closest(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';
 }
 

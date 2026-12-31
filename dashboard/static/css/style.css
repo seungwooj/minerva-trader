@@ -64,7 +64,7 @@ header h1 { font-size: 1.3rem; font-weight: 700; }
 .card h2 {
     font-size: 0.9rem;
     font-weight: 600;
-    color: var(--text-muted);
+    color: var(--text);
     text-transform: uppercase;
     letter-spacing: 0.5px;
     margin-bottom: 16px;
@@ -403,7 +403,7 @@ canvas { max-height: 250px; }
 .rec-info { flex: 1; font-size: 0.85rem; }
 .rec-num { font-weight: 700; color: var(--blue); }
 .rec-actions { display: flex; gap: 6px; flex-shrink: 0; }
-.rec-btn { padding: 4px 14px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text-muted); font-size: 0.75rem; font-family: inherit; cursor: pointer; transition: all 0.2s; }
+.rec-btn { padding: 8px 16px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text); font-size: 0.8rem; font-family: inherit; cursor: pointer; transition: all 0.2s; }
 .rec-btn.approve:hover { background: #22c55e22; color: var(--green); border-color: var(--green); }
 .rec-btn.reject:hover { background: #ef444422; color: var(--red); border-color: var(--red); }
 
@@ -412,7 +412,7 @@ canvas { max-height: 250px; }
     .grid { grid-template-columns: 1fr; gap: 12px; }
     .card.wide { grid-column: span 1; }
     .card { padding: 14px; }
-    .card h2 { font-size: 0.8rem; margin-bottom: 10px; }
+    .card h2 { font-size: 0.8rem; margin-bottom: 10px; color: var(--text); }
     .stats-row { flex-wrap: wrap; gap: 12px; }
     .stat { min-width: 45%; }
     .stat-value { font-size: 1.2rem; }
