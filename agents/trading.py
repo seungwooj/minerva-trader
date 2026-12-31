@@ -94,6 +94,16 @@ class TradingAgent(BaseAgent):
                 market_open_dt = datetime.fromisoformat(next_rm["startTime"])
                 market_close_dt = datetime.fromisoformat(next_rm["endTime"])
 
+                next_date = cal["nextBusinessDay"].get("date", "")
+                today_date = cal["today"].get("date", "")
+                if next_date and today_date and next_date != today_date:
+                    wait_days = (datetime.fromisoformat(next_date) - datetime.fromisoformat(today_date)).days
+                    if wait_days > 1:
+                        notifier._send_slack(
+                            f":no_entry_sign: *미국 시장 휴장* | 다음 거래일: {next_date} ({wait_days-1}일 휴장)\n"
+                            f"다음 개장: {market_open_dt.strftime('%m/%d %H:%M')} KST"
+                        )
+
             logger.info("[trading] Next market open: %s", market_open_dt.isoformat())
         except Exception as e:
             logger.error("[trading] Failed to get market calendar: %s", e)
