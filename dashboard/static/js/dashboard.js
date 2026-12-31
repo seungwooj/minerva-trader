@@ -442,7 +442,7 @@ function renderRecommendations(recs, date) {
         }
         html += "</div>";
     }
-    html += `<div style="margin-top:16px;text-align:center"><button class="rec-btn submit" onclick="submitDecisions('${date}')" style="padding:10px 24px;font-size:0.9rem;font-weight:600;background:var(--accent,#2563eb);color:#fff;border:none;border-radius:6px;cursor:pointer">결정 및 리뷰 전송</button><span id="submit-status" style="margin-left:12px;font-size:0.8rem"></span></div>`;
+    html += `<div style="margin-top:16px;text-align:center"><button id="submit-btn" class="rec-btn submit" onclick="submitDecisions('${date}')" style="padding:10px 24px;font-size:0.9rem;font-weight:600;background:var(--accent,#2563eb);color:#fff;border:none;border-radius:6px;cursor:pointer">결정 및 리뷰 전송</button><button id="reset-btn" class="rec-btn" onclick="resetDecisions('${date}')" style="display:none;padding:10px 24px;font-size:0.9rem;font-weight:600;margin-left:8px;cursor:pointer">수정</button><span id="submit-status" style="margin-left:12px;font-size:0.8rem"></span></div>`;
     return html + "</div>";
 }
 
@@ -450,6 +450,8 @@ async function loadActionStates(date) {
     try {
         const res = await fetch(`/api/review-actions/${date}`);
         const actions = await res.json();
+        let hasDecided = false;
+        let allPending = true;
         for (const a of actions) {
             const num = a.action_key.replace("rec_", "");
             const item = document.querySelector(`.rec-item[data-num="${num}"]`);
@@ -457,8 +459,22 @@ async function loadActionStates(date) {
             if (a.status === "approved") {
                 item.style.opacity = "0.5";
                 item.querySelector(".rec-actions").innerHTML = '<span class="sol-badge resolved">승인됨</span>';
+                hasDecided = true;
+                allPending = false;
             } else if (a.status === "rejected") {
                 item.querySelector(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';
+                hasDecided = true;
+                allPending = false;
+            }
+        }
+        if (hasDecided && !allPending && actions.every(a => a.status !== "pending")) {
+            const submitBtn = document.getElementById("submit-btn");
+            const resetBtn = document.getElementById("reset-btn");
+            if (submitBtn && resetBtn) {
+                submitBtn.disabled = true;
+                submitBtn.style.opacity = "0.4";
+                submitBtn.style.cursor = "default";
+                resetBtn.style.display = "inline-block";
             }
         }
     } catch (err) {}
@@ -498,6 +514,8 @@ async function rejectRec(e, date, num, desc) {
 
 async function submitDecisions(date) {
     const statusEl = document.getElementById("submit-status");
+    const submitBtn = document.getElementById("submit-btn");
+    const resetBtn = document.getElementById("reset-btn");
     statusEl.textContent = "전송 중...";
     try {
         const res = await fetch(`/api/review-actions/${date}/submit`, { method: "POST" });
@@ -505,12 +523,44 @@ async function submitDecisions(date) {
         if (data.result === "submitted") {
             statusEl.textContent = `전송 완료 (승인 ${data.approved}, 거부 ${data.rejected}, 미결정 ${data.pending})`;
             statusEl.style.color = "var(--accent, #22c55e)";
+            submitBtn.disabled = true;
+            submitBtn.style.opacity = "0.4";
+            submitBtn.style.cursor = "default";
+            resetBtn.style.display = "inline-block";
         } else {
             statusEl.textContent = data.error || "전송 실패";
             statusEl.style.color = "#ef4444";
         }
     } catch (err) {
         statusEl.textContent = "전송 실패";
+        statusEl.style.color = "#ef4444";
+    }
+}
+
+async function resetDecisions(date) {
+    const statusEl = document.getElementById("submit-status");
+    const submitBtn = document.getElementById("submit-btn");
+    const resetBtn = document.getElementById("reset-btn");
+    statusEl.textContent = "초기화 중...";
+    try {
+        await fetch(`/api/review-actions/${date}/reset`, { method: "POST" });
+        submitBtn.disabled = false;
+        submitBtn.style.opacity = "1";
+        submitBtn.style.cursor = "pointer";
+        resetBtn.style.display = "none";
+        statusEl.textContent = "";
+        await loadActionStates(date);
+        document.querySelectorAll(".rec-item").forEach(item => {
+            item.style.opacity = "1";
+            const num = item.dataset.num;
+            const actionsDiv = item.querySelector(".rec-actions");
+            if (actionsDiv && !actionsDiv.querySelector(".rec-btn")) {
+                const safeDesc = item.querySelector(".rec-info").textContent.replace(/&/g,"&amp;").replace(/'/g,"&#39;").replace(/"/g,"&quot;");
+                actionsDiv.innerHTML = `<button class="rec-btn approve" onclick="approveRec(event,'${date}',${num},'${safeDesc}')">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${num},'${safeDesc}')">거부</button>`;
+            }
+        });
+    } catch (err) {
+        statusEl.textContent = "초기화 실패";
         statusEl.style.color = "#ef4444";
     }
 }

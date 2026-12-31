@@ -298,6 +298,18 @@ def api_approve_all_review_actions(date):
     return jsonify({"result": "approved_all", "count": approved})
 
 
+@app.route("/api/review-actions/<date>/reset", methods=["POST"])
+@_safe
+def api_reset_review_actions(date):
+    actions = db.get_review_actions(date)
+    reset_count = 0
+    for a in actions:
+        if a["status"] != "pending":
+            db.resolve_review_action(a["id"], "pending")
+            reset_count += 1
+    return jsonify({"result": "reset", "count": reset_count})
+
+
 @app.route("/api/review-actions/<date>/submit", methods=["POST"])
 @_safe
 def api_submit_review_decisions(date):
