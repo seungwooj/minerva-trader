@@ -231,22 +231,11 @@ def daily_review_page():
 def api_daily_review(date):
     from pathlib import Path
     reviews_dir = Path(__file__).parent.parent / "reviews"
-    # executive summary 우선 로드
-    summary_file = reviews_dir / f"{date}_summary.md"
-    full_review_file = None
-    for f in sorted(reviews_dir.glob(f"{date}*_review.md"), reverse=True):
-        full_review_file = f
-        break
-    if not summary_file.exists() and not full_review_file:
+    review_file = reviews_dir / f"{date}_review.md"
+    if not review_file.exists():
         return jsonify({"error": "No review found for this date"}), 404
-    summary = summary_file.read_text(encoding="utf-8") if summary_file.exists() else None
-    full_review = full_review_file.read_text(encoding="utf-8") if full_review_file else None
-    return jsonify({
-        "date": date,
-        "summary": summary,
-        "full_review": full_review,
-        "content": summary or full_review,
-    })
+    content = review_file.read_text(encoding="utf-8")
+    return jsonify({"date": date, "content": content})
 
 
 @app.route("/api/daily-reviews")
@@ -256,8 +245,8 @@ def api_daily_reviews_list():
     reviews_dir = Path(__file__).parent.parent / "reviews"
     if not reviews_dir.exists():
         return jsonify([])
-    files = sorted(reviews_dir.glob("*.md"), reverse=True)
-    return jsonify([{"date": f.stem.split("_")[0], "filename": f.name} for f in files])
+    files = sorted(reviews_dir.glob("*_review.md"), reverse=True)
+    return jsonify([{"date": f.stem.replace("_review", ""), "filename": f.name} for f in files])
 
 
 @app.route("/api/review-actions/<date>")

@@ -1,37 +1,67 @@
 """포스트마켓 리뷰 에이전트.
 
-장 마감 후 거래 데이터 수집 → 리뷰 마크다운 생성
-→ ReviewCurator(Claude CLI)로 AI 큐레이션 → Slack/대시보드 연동.
+리뷰 파일의 단일 소유자. 장 마감 후:
+1. DB에서 거래 데이터 수집
+2. Claude CLI로 AI 분석 (기존 AnalystAgent + ReviewCurator 통합)
+3. {date}_review.md 하나만 생성
+4. Slack 알림 + 대시보드 연동
 """
 from __future__ import annotations
 
 import json
+import subprocess
 import logging
 from datetime import date as _date
 from enum import Enum
 from pathlib import Path
 
 from agents.base import BaseAgent
-from config import DASHBOARD_EXTERNAL_URL
+from config import DASHBOARD_EXTERNAL_URL, CLAUDE_CLI_PATH
 from core.database import get_conn
-from core.review_curator import ReviewCurator
 
 logger = logging.getLogger(__name__)
 
 REVIEWS_DIR = Path(__file__).resolve().parent.parent / "reviews"
 DASHBOARD_URL = f"{DASHBOARD_EXTERNAL_URL}/daily-review"
 
+REVIEW_PROMPT = """너는 미국 주식 자동매매 봇 'Minerva Trader'의 리뷰 분석가야.
+아래 거래 데이터를 분석해서 운영자가 다음 거래일에 참고할 상세 리뷰를 작성해줘.
+
+규칙:
+- 한국어로 작성
+- Markdown 형식
+- 아래 구조를 반드시 포함:
+  1. 핵심 지표 (순 P&L, 승률, 총 거래 수, 미청산 수)
+  2. 전략별 성과 분석 (각 전략의 진입/청산 건수, 수익률, 문제점)
+  3. 주요 이슈 (손절, shutdown 매도, 오버나잇 등 비정상 상황)
+  4. 개선 제안 (우선순위별로 구체적이고 실행 가능한 것만)
+- 마지막에 반드시 아래 형식으로 액션 목록을 출력해. 한 줄에 JSON array로:
+ACTION_LIST: [{{"key":"snake_case_id","title":"제목","description":"설명","priority":"critical 또는 high 또는 medium"}}]
+- 액션은 구체적이고 실행 가능한 것만. 최대 5개, 임팩트 순.
+
+--- 거래 데이터 ---
+{data}
+
+--- 전략 성과 ---
+{strategy_perf}
+
+--- 미청산 포지션 ---
+{positions}
+
+--- 시스템 상태 ---
+{health}
+"""
+
 
 class ReviewState(Enum):
     WAITING = "waiting"
     COLLECTING = "collecting"
     ANALYZING = "analyzing"
-    CURATING = "curating"
     DONE = "done"
 
 
 class ReviewAgent(BaseAgent):
-    """장 종료 후 Daily Review 생성 + AI 큐레이터 실행."""
+    """리뷰 파일의 단일 소유자. reviews/{date}_review.md만 생성."""
 
     def __init__(self, context: dict):
         super().__init__("review", context)
@@ -55,30 +85,22 @@ class ReviewAgent(BaseAgent):
             data = self._collect_data(today)
 
             self._review_state = ReviewState.ANALYZING
-            review_path = self._generate_review_md(today, data)
-
-            self._review_state = ReviewState.CURATING
-            stats = self.context["tracker"].calculate_daily_stats()
-            result = self._run_ai_curator(review_path, stats)
+            result = self._generate_review(today, data)
 
             self._review_state = ReviewState.DONE
-            action_count = len(result.get("actions", [])) if result else 0
 
             notifier = self.context["notifier"]
-            if result:
-                notifier._send_slack(
-                    f":clipboard: *리뷰 완료* | 수정 제안 {action_count}건\n"
-                    f"{DASHBOARD_URL}"
-                )
-            else:
-                logger.warning("[review] Curator failed — full review only")
+            action_count = len(result.get("actions", []))
+            notifier._send_slack(
+                f":clipboard: *리뷰 완료* | 수정 제안 {action_count}건\n"
+                f"{DASHBOARD_URL}"
+            )
 
             self.emit("review_complete", {
                 "date": today,
                 "action_count": action_count,
-                "review_path": str(review_path),
+                "review_path": result["review_path"],
                 "dashboard_url": DASHBOARD_URL,
-                "curator_ok": result is not None,
             })
             logger.info("[review] Review complete for %s (%d actions)", today, action_count)
 
@@ -88,7 +110,6 @@ class ReviewAgent(BaseAgent):
             self.emit("review_complete", {
                 "date": today,
                 "error": str(e),
-                "curator_ok": False,
             })
 
     def _collect_data(self, today: str) -> dict:
@@ -115,59 +136,143 @@ class ReviewAgent(BaseAgent):
 
         return {
             "today": today,
-            "trades": trades,
+            "trades": [dict(t) for t in trades],
             "total": total,
             "wins": wins,
             "losses": losses,
             "net_pnl": net_pnl,
             "win_rate": win_rate,
-            "strat_perf": strat_perf,
-            "positions": positions,
+            "strat_perf": [dict(sp) for sp in strat_perf],
+            "positions": [dict(p) for p in positions],
             "health_stats": health_stats,
         }
 
-    def _generate_review_md(self, today: str, data: dict) -> Path:
+    def _generate_review(self, today: str, data: dict) -> dict:
         REVIEWS_DIR.mkdir(exist_ok=True)
+        review_path = REVIEWS_DIR / f"{today}_review.md"
 
-        review_md = f"""# Daily Review — {today}
+        ai_review = self._run_ai_analysis(data)
 
-## 거래 요약
-- 총 거래: {data['total']}건 (승: {data['wins']}, 패: {data['losses']}, 승률: {data['win_rate']:.0f}%)
-- 순 손익: ${data['net_pnl']:.2f}
-- 미청산 포지션: {len(data['positions'])}개
+        if ai_review:
+            review_content = ai_review["content"]
+            actions = ai_review["actions"]
+        else:
+            logger.warning("[review] AI analysis failed, using rule-based fallback")
+            review_content = self._build_fallback_review(today, data)
+            actions = self._detect_actions(data)
 
-## 전략별 성과
-"""
+        review_path.write_text(review_content, encoding="utf-8")
+        logger.info("[review] Review saved: %s (%d chars)", review_path, len(review_content))
+
+        if actions:
+            self.context["db"].save_review_actions(today, actions)
+            logger.info("[review] Saved %d actions", len(actions))
+
+        self.context["db"].save_analyst_report(
+            report=review_content[:5000],
+            recommendations=json.dumps(actions, ensure_ascii=False),
+            applied="pending",
+        )
+
+        return {"review_path": str(review_path), "actions": actions}
+
+    def _run_ai_analysis(self, data: dict) -> dict | None:
+        prompt = REVIEW_PROMPT.format(
+            data=json.dumps(data["trades"][:50], indent=2, default=str, ensure_ascii=False)[:4000],
+            strategy_perf=json.dumps(data["strat_perf"], indent=2, default=str, ensure_ascii=False),
+            positions=json.dumps(data["positions"], indent=2, default=str, ensure_ascii=False),
+            health=json.dumps(data["health_stats"], indent=2, default=str, ensure_ascii=False),
+        )
+
+        try:
+            result = subprocess.run(
+                [CLAUDE_CLI_PATH, "-p", prompt, "--output-format", "text"],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if result.returncode != 0:
+                logger.error("[review] Claude CLI failed (rc=%d): %s", result.returncode, result.stderr[:200])
+                return None
+
+            output = result.stdout.strip()
+            if len(output) < 100:
+                logger.error("[review] AI output too short (%d chars)", len(output))
+                return None
+
+            actions = []
+            content_lines = []
+            for line in output.split("\n"):
+                if line.strip().startswith("ACTION_LIST:"):
+                    raw = line.strip()[len("ACTION_LIST:"):].strip()
+                    try:
+                        actions = json.loads(raw)
+                    except json.JSONDecodeError:
+                        logger.warning("[review] Failed to parse ACTION_LIST: %s", raw[:100])
+                else:
+                    content_lines.append(line)
+
+            content = "\n".join(content_lines).strip()
+            return {"content": content, "actions": actions}
+
+        except subprocess.TimeoutExpired:
+            logger.error("[review] Claude CLI timed out")
+            return None
+        except FileNotFoundError:
+            logger.error("[review] Claude CLI not found at: %s", CLAUDE_CLI_PATH)
+            return None
+
+    def _build_fallback_review(self, today: str, data: dict) -> str:
+        md = f"# Daily Review — {today}\n\n"
+        md += "## 핵심 지표\n"
+        md += f"- 순 P&L: **${data['net_pnl']:.2f}**\n"
+        md += f"- 승률: {data['win_rate']:.0f}% ({data['wins']}승 {data['losses']}패)\n"
+        md += f"- 총 거래: {data['total']}건\n"
+        md += f"- 미청산: {len(data['positions'])}개\n\n"
+
+        md += "## 전략별 성과\n"
         for sp in data["strat_perf"]:
-            review_md += (
+            md += (
                 f"- **{sp['strategy']}**: {sp['trades_taken']}건, "
                 f"승률 {sp['win_rate']*100:.0f}%, "
-                f"평균 수익 {sp['avg_pnl_pct']*100:.2f}%\n"
+                f"평균 {sp['avg_pnl_pct']*100:.2f}%\n"
             )
 
-        review_md += "\n## 주요 이슈\n_(자동 분석)_\n"
-        if any((t["pnl_pct"] or 0) <= -0.01 for t in data["trades"]):
-            review_md += "- 손절 발생 종목 있음\n"
-        if len(data["positions"]) > 0:
-            review_md += f"- {len(data['positions'])}개 종목 미청산 (오버나이트)\n"
+        md += "\n## 주요 이슈\n"
+        stop_losses = [t for t in data["trades"] if "stop_loss" in (t.get("exit_reason") or "")]
+        if stop_losses:
+            md += f"- 손절 {len(stop_losses)}건 발생\n"
+        shutdowns = [t for t in data["trades"] if "shutdown" in (t.get("exit_reason") or "")]
+        if shutdowns:
+            md += f"- Shutdown 매도 {len(shutdowns)}건\n"
+        if data["positions"]:
+            symbols = [p.get("symbol", "?") for p in data["positions"]]
+            md += f"- 오버나잇 보유: {', '.join(symbols)}\n"
 
         hs = data["health_stats"]
-        review_md += f"\n## 시스템 상태\n"
-        review_md += f"- 총 사이클: {hs['cycle_count']}회\n"
-        review_md += f"- 에러: {json.dumps(hs['error_counts'], ensure_ascii=False)}\n"
+        md += f"\n## 시스템 상태\n"
+        md += f"- 사이클: {hs.get('cycle_count', 0)}회\n"
+        errors = hs.get("error_counts", {})
+        if errors:
+            md += f"- 에러: {json.dumps(errors, ensure_ascii=False)}\n"
+        else:
+            md += "- 에러 없음\n"
 
-        review_path = REVIEWS_DIR / f"{today}_review.md"
-        review_path.write_text(review_md, encoding="utf-8")
-        logger.info("[review] Full review saved: %s", review_path)
-        return review_path
+        return md
 
-    def _run_ai_curator(self, review_path: Path, stats: dict) -> dict | None:
-        try:
-            curator = ReviewCurator(self.context["db"])
-            return curator.curate(review_path, stats)
-        except Exception as e:
-            logger.error("[review] Curator error: %s", e)
-            return None
+    def _detect_actions(self, data: dict) -> list[dict]:
+        actions = []
+        if data["win_rate"] < 40:
+            actions.append({"key": "low_win_rate", "title": f"승률 {data['win_rate']:.0f}%",
+                            "description": "승률 40% 미만 — 전략 임계값 검토 필요", "priority": "critical"})
+        stop_losses = [t for t in data["trades"] if "stop_loss" in (t.get("exit_reason") or "")]
+        if len(stop_losses) > data["total"] * 0.3:
+            actions.append({"key": "excessive_stops", "title": f"손절 {len(stop_losses)}/{data['total']}건",
+                            "description": "과다 손절 — 진입 조건 강화 필요", "priority": "critical"})
+        if data["net_pnl"] < -5:
+            actions.append({"key": "significant_loss", "title": f"순손실 ${data['net_pnl']:.2f}",
+                            "description": "유의미한 손실 발생", "priority": "high"})
+        return actions[:5]
 
     def reset_daily(self):
         self._review_state = ReviewState.WAITING

@@ -580,7 +580,6 @@ class TradingAgent(BaseAgent):
         notifier = self.context["notifier"]
         tracker = self.context["tracker"]
         db = self.context["db"]
-        analyst = self.context["analyst"]
 
         health.reset_daily()
         from config import OVERNIGHT_HOLD_ENABLED
@@ -588,7 +587,6 @@ class TradingAgent(BaseAgent):
             executor.close_all_positions("market_close")
         notifier.reset_daily()
 
-        # Orchestrator가 daily_reset 호출
         if self._orchestrator:
             self._orchestrator.notify_daily_reset()
 
@@ -600,8 +598,6 @@ class TradingAgent(BaseAgent):
         current_weights = db.get_strategy_weights()
         proposed_weights = tracker.auto_adjust_weights(apply=False)
 
-        analyst_report = analyst.run_analysis()
-
         changes = []
         for s, pw in proposed_weights.items():
             cw = current_weights.get(s, 0)
@@ -612,8 +608,7 @@ class TradingAgent(BaseAgent):
         if changes:
             reason = "\n".join(changes)
             db.save_weight_proposal(
-                current_weights, proposed_weights, reason,
-                analyst_report or "",
+                current_weights, proposed_weights, reason, "",
             )
             notifier.notify_proposal(changes)
             logger.info("[trading] Weight proposal saved: %s", changes)

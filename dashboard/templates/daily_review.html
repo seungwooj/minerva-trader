@@ -166,41 +166,8 @@
             return h;
         }
 
-        let summaryHtml = '';
-        if (data.summary) {
-            summaryHtml = `<div class="review-content">${renderMd(data.summary)}</div>`;
-        }
-
-        let fullToggle = '';
-        if (data.full_review && data.summary) {
-            fullToggle = `
-                <div style="margin-top:16px">
-                    <button onclick="toggleFull()" id="toggle-btn" style="
-                        padding:10px 20px;border:1px solid var(--border);border-radius:8px;
-                        background:var(--card-bg);color:var(--text-muted);cursor:pointer;font-size:0.85rem;
-                    ">전체 리뷰 보기</button>
-                    <div id="full-review" style="display:none;margin-top:16px">
-                        <div class="review-content">${renderMd(data.full_review)}</div>
-                    </div>
-                </div>`;
-        } else if (data.full_review && !data.summary) {
-            summaryHtml = `<div class="review-content">${renderMd(data.full_review)}</div>`;
-        }
-
-        el.innerHTML = summaryHtml + fullToggle + '<div id="actions"></div>';
+        el.innerHTML = `<div class="review-content">${renderMd(data.content)}</div><div id="actions"></div>`;
         loadActions(date);
-    }
-
-    function toggleFull() {
-        const el = document.getElementById('full-review');
-        const btn = document.getElementById('toggle-btn');
-        if (el.style.display === 'none') {
-            el.style.display = 'block';
-            btn.textContent = '전체 리뷰 숨기기';
-        } else {
-            el.style.display = 'none';
-            btn.textContent = '전체 리뷰 보기';
-        }
     }
 
     async function loadActions(date) {

@@ -51,7 +51,6 @@ from core.risk_manager import RiskManager
 from core.executor import OrderExecutor
 from core.notifier import Notifier
 from core.performance import PerformanceTracker
-from core.analyst import AnalystAgent
 from core.health import HealthMonitor
 from agents.orchestrator import Orchestrator
 from strategies import VWAPReversion, VolumeMomentum, ORBBreakout, EMACrossover, RSIMomentum
@@ -114,7 +113,6 @@ class MinervaTrader:
         self.executor = OrderExecutor(self.client, self.db, self.risk, self.notifier)
         self.scanner = Scanner(self.client)
         self.tracker = PerformanceTracker(self.db)
-        self.analyst = AnalystAgent(self.db, self.tracker, self.notifier)
         self.health = HealthMonitor(self.notifier)
 
         self.vwap = VWAPReversion()
@@ -136,7 +134,6 @@ class MinervaTrader:
             "tracker": self.tracker,
             "scanner": self.scanner,
             "risk": self.risk,
-            "analyst": self.analyst,
             "aggregator": self.aggregator,
             "strategies": self.strategies,
             "orb": self.orb,
