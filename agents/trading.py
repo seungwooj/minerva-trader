@@ -40,14 +40,13 @@ class TradingAgent(BaseAgent):
         logger.info("[trading] Agent started — entering market open wait")
 
         while self.is_running:
-            self._wait_for_market_open()
-            if not self.is_running:
-                break
+            if not self._wait_for_market_open():
+                continue
             self._trading_loop()
 
     # ── market open detection ─────────────────────────────
 
-    def _wait_for_market_open(self):
+    def _wait_for_market_open(self) -> bool:
         from config import DISABLED_STRATEGIES
 
         client = self.context["client"]
@@ -65,7 +64,7 @@ class TradingAgent(BaseAgent):
 
             # today 또는 previousBusinessDay 중 현재 열려있는 세션 찾기
             for key in ("today", "previousBusinessDay"):
-                rm = cal.get(key, {}).get("regularMarket")
+                rm = (cal.get(key) or {}).get("regularMarket")
                 if not rm:
                     continue
                 start = datetime.fromisoformat(rm["startTime"])
@@ -81,14 +80,13 @@ class TradingAgent(BaseAgent):
                     self.emit("market_open")
                     self._update_exchange_rate()
                     self._evaluate_overnight_positions()
-                    return
+                    return True
 
             # 아직 안 열렸으면 다음 개장 시각 결정
-            today_rm = cal["today"]["regularMarket"]
-            end_time = datetime.fromisoformat(today_rm["endTime"])
-            if now.astimezone(end_time.tzinfo) < end_time:
+            today_rm = (cal.get("today") or {}).get("regularMarket")  # 휴장일이면 None
+            if today_rm and now < datetime.fromisoformat(today_rm["endTime"]):
                 market_open_dt = datetime.fromisoformat(today_rm["startTime"])
-                market_close_dt = end_time
+                market_close_dt = datetime.fromisoformat(today_rm["endTime"])
             else:
                 next_rm = cal["nextBusinessDay"]["regularMarket"]
                 market_open_dt = datetime.fromisoformat(next_rm["startTime"])
@@ -110,7 +108,7 @@ class TradingAgent(BaseAgent):
 
         if not market_open_dt:
             self._sleep(600)
-            return
+            return False
 
         # 2) 장 준비 알림
         active = [s.name for s in strategies]
@@ -127,7 +125,7 @@ class TradingAgent(BaseAgent):
                 wait_sec -= chunk
 
         if not self.is_running:
-            return
+            return False
 
         # 4) 개장 시각 도달 → 바로 거래 시작 (API 폴링 없음)
         self._regular_market_start = market_open_dt.isoformat()
@@ -140,6 +138,7 @@ class TradingAgent(BaseAgent):
         self.emit("market_open")
         self._update_exchange_rate()
         self._evaluate_overnight_positions()
+        return True
 
     # ── main loop ─────────────────────────────────────────
 
@@ -509,10 +508,13 @@ class TradingAgent(BaseAgent):
         for pos in positions:
             symbol = pos["symbol"]
             quantity = pos["quantity"]
-            entry_price = float(pos.get("avg_price", pos.get("entry_price", 0)))
+            entry_price = float(pos["avg_entry_price"])
             try:
                 price_data = client.get_price(symbol)
                 current_price = float(price_data.get("lastPrice", 0))
+                if current_price <= 0:
+                    logger.warning("[trading] Overnight %s: no price — keeping", symbol)
+                    continue
                 pnl_pct = (current_price - entry_price) / entry_price if entry_price else 0
 
                 if pnl_pct <= STOP_LOSS_PCT:
@@ -559,7 +561,7 @@ class TradingAgent(BaseAgent):
                 try:
                     price_data = client.get_price(symbol)
                     current_price = float(price_data.get("lastPrice", 0))
-                    entry_price = float(pos.get("avg_price", pos.get("entry_price", current_price)))
+                    entry_price = float(pos["avg_entry_price"])
                     pnl_pct = (current_price - entry_price) / entry_price if entry_price else 0
                     volume = int(price_data.get("accTradeVolume", price_data.get("volume", 0)))
                     pos["_current_price"] = current_price
