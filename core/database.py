@@ -137,6 +137,16 @@ def init_db():
         conn.execute("ALTER TABLE positions ADD COLUMN high_water_price REAL DEFAULT 0")
     if "strategy" not in cols:
         conn.execute("ALTER TABLE positions ADD COLUMN strategy TEXT DEFAULT ''")
+    # migrate: review_actions implementation tracking columns
+    ra_cols = {r[1] for r in conn.execute("PRAGMA table_info(review_actions)").fetchall()}
+    if "implementation_status" not in ra_cols:
+        conn.execute("ALTER TABLE review_actions ADD COLUMN implementation_status TEXT DEFAULT 'none'")
+    if "pr_number" not in ra_cols:
+        conn.execute("ALTER TABLE review_actions ADD COLUMN pr_number INTEGER")
+    if "branch_name" not in ra_cols:
+        conn.execute("ALTER TABLE review_actions ADD COLUMN branch_name TEXT")
+    if "implementation_note" not in ra_cols:
+        conn.execute("ALTER TABLE review_actions ADD COLUMN implementation_note TEXT")
     conn.commit()
     conn.close()
 
@@ -351,3 +361,39 @@ class TradeDB:
         )
         conn.commit()
         conn.close()
+
+    def update_implementation_status(self, action_id: int, status: str, pr_number: int | None = None, branch_name: str | None = None, note: str | None = None):
+        conn = get_conn()
+        updates = ["implementation_status = ?"]
+        params: list = [status]
+        if pr_number is not None:
+            updates.append("pr_number = ?")
+            params.append(pr_number)
+        if branch_name is not None:
+            updates.append("branch_name = ?")
+            params.append(branch_name)
+        if note is not None:
+            updates.append("implementation_note = ?")
+            params.append(note)
+        params.append(action_id)
+        conn.execute(f"UPDATE review_actions SET {', '.join(updates)} WHERE id = ?", params)
+        conn.commit()
+        conn.close()
+
+    def get_pending_implementations(self, review_date: str) -> list[dict]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT * FROM review_actions WHERE review_date = ? AND status = 'approved' AND implementation_status IN ('none', 'queued') ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END",
+            (review_date,),
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_implementation_summary(self, review_date: str) -> list[dict]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT id, action_key, title, description, priority, status, implementation_status, pr_number, branch_name, implementation_note FROM review_actions WHERE review_date = ? ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END",
+            (review_date,),
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
