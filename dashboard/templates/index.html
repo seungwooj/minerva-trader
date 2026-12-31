@@ -125,11 +125,7 @@
     <!-- ===== Strategies Tab ===== -->
     <div id="tab-strategies" class="tab-content">
         <div class="grid">
-            <div class="card">
-                <h2>Strategy Weights</h2>
-                <div id="weights-container"></div>
-            </div>
-            <div class="card">
+            <div class="card wide">
                 <h2>Strategy Performance (5d)</h2>
                 <table id="strategy-table">
                     <thead><tr>
@@ -137,10 +133,6 @@
                     </tr></thead>
                     <tbody></tbody>
                 </table>
-            </div>
-            <div class="card wide">
-                <h2>Analyst Reports</h2>
-                <div id="analyst-reports"></div>
             </div>
         </div>
     </div>
@@ -150,14 +142,18 @@
         <div class="filter-bar">
             <select id="review-date-select" class="date-input" style="min-width:160px"></select>
         </div>
-        <div class="card wide">
-            <div id="review-content" class="review-markdown"></div>
-            <p id="review-empty" class="muted">No review available</p>
+
+        <div id="review-kpi" class="grid" style="margin-bottom:16px"></div>
+        <div id="review-strategies" style="margin-bottom:16px"></div>
+        <div id="review-problems" style="margin-bottom:16px"></div>
+        <div id="review-solutions" style="margin-bottom:16px"></div>
+        <div id="review-recommendations" style="margin-bottom:16px"></div>
+        <div id="review-analysis-wrap" style="margin-bottom:8px"></div>
+        <div style="margin-top:8px">
+            <button onclick="toggleSection('full-review')" id="full-review-btn" class="toggle-btn" style="display:none">상세 리뷰 전문 보기 ▼</button>
+            <div id="full-review-wrap" class="toggle-wrap"><div class="card wide"><div id="review-content" class="review-markdown"></div></div></div>
         </div>
-        <div id="review-actions-container" class="card wide" style="display:none">
-            <h2>Action Items</h2>
-            <div id="review-actions-list"></div>
-        </div>
+        <p id="review-empty" class="muted">No review available</p>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>

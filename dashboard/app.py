@@ -216,15 +216,6 @@ def api_config():
     })
 
 
-@app.route("/review")
-def review_page():
-    return render_template("review.html")
-
-
-@app.route("/daily-review")
-def daily_review_page():
-    return render_template("daily_review.html")
-
 
 @app.route("/api/daily-review/<date>")
 @_safe

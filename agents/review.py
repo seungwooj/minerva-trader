@@ -22,7 +22,7 @@ from core.database import get_conn
 logger = logging.getLogger(__name__)
 
 REVIEWS_DIR = Path(__file__).resolve().parent.parent / "reviews"
-DASHBOARD_URL = f"{DASHBOARD_EXTERNAL_URL}/daily-review"
+DASHBOARD_URL = DASHBOARD_EXTERNAL_URL
 
 REVIEW_PROMPT = """너는 미국 주식 자동매매 봇 'Minerva Trader'의 리뷰 분석가야.
 아래 거래 데이터를 분석해서 운영자가 다음 거래일에 참고할 상세 리뷰를 작성해줘.

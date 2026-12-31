@@ -170,14 +170,14 @@ class SlackAgent(BaseAgent):
         if stats:
             stat_text = ", ".join(f"{k}: {v}" for k, v in stats.items())
             text += f"\n:bar_chart: 알림 통계: {stat_text}"
-        text += f"\n:clipboard: {DASHBOARD_EXTERNAL_URL}/review"
+        text += f"\n:clipboard: {DASHBOARD_EXTERNAL_URL}"
         self.queue_message(Priority.INFO, text)
 
     def _on_review_complete(self, event: Event):
         action_count = event.data.get("action_count", 0)
         text = (
             f":clipboard: *리뷰 완료* | 수정 제안 {action_count}건\n"
-            f"{DASHBOARD_EXTERNAL_URL}/daily-review"
+            f"{DASHBOARD_EXTERNAL_URL}"
         )
         self.queue_message(Priority.INFO, text)
 
