@@ -438,11 +438,30 @@ function renderRecommendations(recs, date) {
         for (const r of list) {
             const numTag = r.num ? `<span class="rec-num">#${r.num}</span> ` : "";
             const safeDesc = r.desc.replace(/&/g,"&amp;").replace(/'/g,"&#39;").replace(/"/g,"&quot;");
-            html += `<div class="rec-item"><div class="rec-info">${numTag}${r.desc}</div><div class="rec-actions"><button class="rec-btn approve" onclick="approveRec(event,'${date}',${r.num},'${safeDesc}')">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${r.num},'${safeDesc}')">거부</button></div></div>`;
+            html += `<div class="rec-item" data-num="${r.num}"><div class="rec-info">${numTag}${r.desc}</div><div class="rec-actions"><button class="rec-btn approve" onclick="approveRec(event,'${date}',${r.num},'${safeDesc}')">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${r.num},'${safeDesc}')">거부</button></div></div>`;
         }
         html += "</div>";
     }
+    html += `<div style="margin-top:16px;text-align:center"><button class="rec-btn submit" onclick="submitDecisions('${date}')" style="padding:10px 24px;font-size:0.9rem;font-weight:600;background:var(--accent,#2563eb);color:#fff;border:none;border-radius:6px;cursor:pointer">결정 및 리뷰 전송</button><span id="submit-status" style="margin-left:12px;font-size:0.8rem"></span></div>`;
     return html + "</div>";
+}
+
+async function loadActionStates(date) {
+    try {
+        const res = await fetch(`/api/review-actions/${date}`);
+        const actions = await res.json();
+        for (const a of actions) {
+            const num = a.action_key.replace("rec_", "");
+            const item = document.querySelector(`.rec-item[data-num="${num}"]`);
+            if (!item) continue;
+            if (a.status === "approved") {
+                item.style.opacity = "0.5";
+                item.querySelector(".rec-actions").innerHTML = '<span class="sol-badge resolved">승인됨</span>';
+            } else if (a.status === "rejected") {
+                item.querySelector(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';
+            }
+        }
+    } catch (err) {}
 }
 
 function renderAnalysis(sections) {
@@ -457,16 +476,43 @@ function renderAnalysis(sections) {
 }
 
 async function approveRec(e, date, num, desc) {
-    try { await fetch(`/api/review-actions/${date}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (err) {}
+    const actions = await (await fetch(`/api/review-actions/${date}`)).json();
+    const action = actions.find(a => a.action_key === `rec_${num}`);
+    if (action) {
+        await fetch(`/api/review-actions/${action.id}/approve`, { method: "POST" });
+    }
     const btn = e.target;
     btn.closest(".rec-item").style.opacity = "0.5";
     btn.closest(".rec-actions").innerHTML = '<span class="sol-badge resolved">승인됨</span>';
 }
 
 async function rejectRec(e, date, num, desc) {
-    try { await fetch(`/api/review-actions/${date}/reject`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ num, desc }) }); } catch (err) {}
+    const actions = await (await fetch(`/api/review-actions/${date}`)).json();
+    const action = actions.find(a => a.action_key === `rec_${num}`);
+    if (action) {
+        await fetch(`/api/review-actions/${action.id}/reject`, { method: "POST" });
+    }
     const btn = e.target;
     btn.closest(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';
+}
+
+async function submitDecisions(date) {
+    const statusEl = document.getElementById("submit-status");
+    statusEl.textContent = "전송 중...";
+    try {
+        const res = await fetch(`/api/review-actions/${date}/submit`, { method: "POST" });
+        const data = await res.json();
+        if (data.result === "submitted") {
+            statusEl.textContent = `전송 완료 (승인 ${data.approved}, 거부 ${data.rejected}, 미결정 ${data.pending})`;
+            statusEl.style.color = "var(--accent, #22c55e)";
+        } else {
+            statusEl.textContent = data.error || "전송 실패";
+            statusEl.style.color = "#ef4444";
+        }
+    } catch (err) {
+        statusEl.textContent = "전송 실패";
+        statusEl.style.color = "#ef4444";
+    }
 }
 
 function toggleSection(id) {
@@ -499,6 +545,7 @@ async function loadReview(date) {
         els[2].innerHTML = renderProblems(problems);
         els[3].innerHTML = renderSolutions(solutions);
         els[4].innerHTML = renderRecommendations(recs, date);
+        await loadActionStates(date);
         els[5].innerHTML = renderAnalysis(sections);
 
         els[6].innerHTML = typeof marked !== "undefined" && marked.parse ? marked.parse(md) : md.replace(/</g, "&lt;").replace(/\n/g, "<br>");

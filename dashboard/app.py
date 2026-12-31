@@ -210,12 +210,31 @@ def api_config():
 @app.route("/api/daily-review/<date>")
 @_safe
 def api_daily_review(date):
+    import re
     from pathlib import Path
     reviews_dir = Path(__file__).parent.parent / "reviews"
     review_file = reviews_dir / f"{date}_review.md"
     if not review_file.exists():
         return jsonify({"error": "No review found for this date"}), 404
     content = review_file.read_text(encoding="utf-8")
+
+    existing = db.get_review_actions(date)
+    if not existing:
+        recs = []
+        in_rec = False
+        for line in content.split("\n"):
+            if re.match(r"^#{1,3}\s.*개선\s*권고", line):
+                in_rec = True
+                continue
+            if in_rec and re.match(r"^#{1,3}\s", line):
+                break
+            if in_rec:
+                m = re.match(r"^(\d+)\.\s*\*\*(.+?)\*\*\s*[:\-—]\s*(.+)", line)
+                if m:
+                    recs.append({"action_key": f"rec_{m.group(1)}", "title": m.group(2).strip(), "description": m.group(3).strip(), "priority": "high"})
+        if recs:
+            db.save_review_actions(date, recs)
+
     return jsonify({"date": date, "content": content})
 
 
@@ -261,6 +280,45 @@ def api_approve_all_review_actions(date):
             db.resolve_review_action(a["id"], "approved")
             approved += 1
     return jsonify({"result": "approved_all", "count": approved})
+
+
+@app.route("/api/review-actions/<date>/submit", methods=["POST"])
+@_safe
+def api_submit_review_decisions(date):
+    import requests, os
+    actions = db.get_review_actions(date)
+    if not actions:
+        return jsonify({"error": "No actions found"}), 404
+
+    approved = [a for a in actions if a["status"] == "approved"]
+    rejected = [a for a in actions if a["status"] == "rejected"]
+    pending = [a for a in actions if a["status"] == "pending"]
+
+    lines = [f":clipboard: *{date} 리뷰 결정 전송*\n"]
+    if approved:
+        lines.append(f":white_check_mark: *승인 ({len(approved)}건)*")
+        for a in approved:
+            lines.append(f"  • {a['title']}: {a.get('description','')}")
+    if rejected:
+        lines.append(f":x: *거부 ({len(rejected)}건)*")
+        for a in rejected:
+            lines.append(f"  • {a['title']}: {a.get('description','')}")
+    if pending:
+        lines.append(f":hourglass_flowing_sand: *미결정 ({len(pending)}건)*")
+        for a in pending:
+            lines.append(f"  • {a['title']}")
+
+    if approved:
+        lines.append(f"\n> 승인된 {len(approved)}건의 구현을 요청합니다.")
+
+    token = os.getenv("SLACK_BOT_TOKEN", "")
+    channel = os.getenv("SLACK_CHANNEL_ID", "")
+    if token and channel:
+        requests.post("https://slack.com/api/chat.postMessage",
+                       headers={"Authorization": f"Bearer {token}"},
+                       json={"channel": channel, "text": "\n".join(lines)})
+
+    return jsonify({"result": "submitted", "approved": len(approved), "rejected": len(rejected), "pending": len(pending)})
 
 
 @app.route("/api/proxy/holdings")
