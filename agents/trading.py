@@ -583,7 +583,9 @@ class TradingAgent(BaseAgent):
         analyst = self.context["analyst"]
 
         health.reset_daily()
-        executor.close_all_positions("market_close")
+        from config import OVERNIGHT_HOLD_ENABLED
+        if not OVERNIGHT_HOLD_ENABLED:
+            executor.close_all_positions("market_close")
         notifier.reset_daily()
 
         # Orchestrator가 daily_reset 호출
