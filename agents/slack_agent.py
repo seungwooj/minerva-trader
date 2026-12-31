@@ -76,8 +76,6 @@ class SlackAgent(BaseAgent):
 
     def _handle_event(self, event: Event):
         handler = {
-            "trade_executed": self._on_trade,
-            "stop_loss_triggered": self._on_stop_loss,
             "health_report": self._on_health_report,
             "health_alert": self._on_health_alert,
             "healing_escalation": self._on_healing_escalation,
@@ -91,44 +89,6 @@ class SlackAgent(BaseAgent):
             handler(event)
         else:
             logger.debug("[slack] Unhandled event type: %s", event.event_type)
-
-    def _on_trade(self, event: Event):
-        d = event.data
-        side = d.get("side", "?")
-        symbol = d.get("symbol", "?")
-        price = d.get("price", 0)
-        quantity = d.get("quantity", 0)
-        reason = d.get("reason", "")
-        pos_count = d.get("position_count", 0)
-        max_pos = d.get("max_positions", 10)
-
-        if side == "BUY":
-            cost = quantity * price if isinstance(quantity, (int, float)) else 0
-            strategy = d.get("strategy", "N/A")
-            text = (
-                f":chart_with_upwards_trend: *BUY* `{symbol}` x{quantity} @ ${price:.2f}"
-                f" (${cost:.0f})\n"
-                f"전략: {strategy} | 보유: {pos_count}/{max_pos}"
-            )
-        else:
-            text = (
-                f":chart_with_downwards_trend: *SELL* `{symbol}` x{quantity} @ ${price:.2f}\n"
-                f"사유: {reason} | 보유: {pos_count}/{max_pos}"
-            )
-        self.queue_message(Priority.INFO, text)
-
-    def _on_stop_loss(self, event: Event):
-        d = event.data
-        symbol = d.get("symbol", "?")
-        pnl_pct = d.get("pnl_pct", 0)
-        entry = d.get("entry_price", 0)
-        exit_ = d.get("exit_price", 0)
-        pos_count = d.get("position_count", 0)
-        text = (
-            f":rotating_light: *손절* `{symbol}` {pnl_pct*100:.1f}%\n"
-            f"${entry:.2f} → ${exit_:.2f} | 보유: {pos_count}"
-        )
-        self.queue_message(Priority.CRITICAL, text)
 
     def _on_health_report(self, event: Event):
         logger.debug("[slack] Health report (debug-only): %s", event.data)

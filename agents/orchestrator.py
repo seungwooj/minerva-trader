@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 
 # 이벤트 → 수신 에이전트 매핑. 빈 리스트 = 로그만, None(미등록) = 브로드캐스트.
 EVENT_ROUTES: dict[str, list[str]] = {
-    "trade_executed": ["slack", "monitor"],
-    "stop_loss_triggered": ["slack", "monitor"],
+    "trade_executed": ["monitor"],  # Slack은 notifier가 직접 전송
+    "stop_loss_triggered": ["monitor"],  # Slack은 notifier가 직접 전송
     "health_report": ["slack"],
     "health_alert": ["slack"],
     "healing_escalation": ["slack"],
