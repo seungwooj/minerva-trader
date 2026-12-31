@@ -298,6 +298,29 @@ def api_approve_all_review_actions(date):
     return jsonify({"result": "approved_all", "count": approved})
 
 
+@app.route("/api/review-actions/<date>/implementation-status")
+@_safe
+def api_implementation_status(date):
+    actions = db.get_review_actions(date)
+    result = []
+    for a in actions:
+        item = {
+            "action_key": a["action_key"],
+            "title": a["title"],
+            "status": a["status"],
+        }
+        try:
+            item["implementation_status"] = a.get("implementation_status", "none")
+            item["pr_number"] = a.get("pr_number")
+            item["branch_name"] = a.get("branch_name")
+        except Exception:
+            item["implementation_status"] = "unknown"
+            item["pr_number"] = None
+            item["branch_name"] = None
+        result.append(item)
+    return jsonify(result)
+
+
 @app.route("/api/review-actions/<date>/reset", methods=["POST"])
 @_safe
 def api_reset_review_actions(date):
@@ -313,7 +336,8 @@ def api_reset_review_actions(date):
 @app.route("/api/review-actions/<date>/submit", methods=["POST"])
 @_safe
 def api_submit_review_decisions(date):
-    import requests, os
+    import requests, os, json
+    from datetime import datetime as dt
     actions = db.get_review_actions(date)
     if not actions:
         return jsonify({"error": "No actions found"}), 404
@@ -345,6 +369,26 @@ def api_submit_review_decisions(date):
         requests.post("https://slack.com/api/chat.postMessage",
                        headers={"Authorization": f"Bearer {token}"},
                        json={"channel": channel, "text": "\n".join(lines)})
+
+    trigger_items = []
+    for a in actions:
+        if a["status"] in ("approved", "rejected"):
+            trigger_items.append({
+                "action_id": a["id"],
+                "action_key": a["action_key"],
+                "title": a["title"],
+                "description": a.get("description", ""),
+                "status": a["status"],
+                "priority": a.get("priority", "medium"),
+            })
+    if trigger_items:
+        trigger_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "pending_implementations.json")
+        with open(trigger_path, "w") as f:
+            json.dump({
+                "review_date": date,
+                "submitted_at": dt.now().isoformat(),
+                "items": trigger_items,
+            }, f, ensure_ascii=False, indent=2)
 
     return jsonify({"result": "submitted", "approved": len(approved), "rejected": len(rejected), "pending": len(pending)})
 

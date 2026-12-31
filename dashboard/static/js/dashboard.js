@@ -512,6 +512,54 @@ async function rejectRec(e, date, num, desc) {
     btn.closest(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';
 }
 
+const IMPL_STATUS_LABELS = {
+    none: "",
+    queued: "대기",
+    implementing: "구현 중",
+    pr_created: "PR 생성됨",
+    merged: "머지 완료",
+    reverted: "되돌림",
+    skipped: "스킵",
+    unknown: "",
+};
+const IMPL_STATUS_COLORS = {
+    queued: "#f59e0b",
+    implementing: "#3b82f6",
+    pr_created: "#8b5cf6",
+    merged: "#22c55e",
+    reverted: "#ef4444",
+    skipped: "#94a3b8",
+};
+
+async function loadImplementationStatus(date) {
+    try {
+        const res = await fetch(`/api/review-actions/${date}/implementation-status`);
+        const items = await res.json();
+        for (const item of items) {
+            const label = IMPL_STATUS_LABELS[item.implementation_status];
+            if (!label) continue;
+            const color = IMPL_STATUS_COLORS[item.implementation_status] || "#94a3b8";
+            const num = item.action_key.replace("rec_", "");
+            const el = document.querySelector(`.rec-item[data-num="${num}"]`);
+            if (!el) continue;
+            let badge = el.querySelector(".impl-status-badge");
+            if (!badge) {
+                badge = document.createElement("span");
+                badge.className = "impl-status-badge";
+                badge.style.cssText = "font-size:0.7rem;padding:2px 6px;border-radius:4px;margin-left:8px;font-weight:600;";
+                const info = el.querySelector(".rec-info");
+                if (info) info.appendChild(badge);
+            }
+            badge.textContent = label;
+            badge.style.background = color + "22";
+            badge.style.color = color;
+            if (item.pr_number) {
+                badge.title = `PR #${item.pr_number} (${item.branch_name || ""})`;
+            }
+        }
+    } catch (err) {}
+}
+
 async function submitDecisions(date) {
     const statusEl = document.getElementById("submit-status");
     const submitBtn = document.getElementById("submit-btn");
@@ -521,12 +569,13 @@ async function submitDecisions(date) {
         const res = await fetch(`/api/review-actions/${date}/submit`, { method: "POST" });
         const data = await res.json();
         if (data.result === "submitted") {
-            statusEl.textContent = `전송 완료 (승인 ${data.approved}, 거부 ${data.rejected}, 미결정 ${data.pending})`;
+            statusEl.innerHTML = `전송 완료 (승인 ${data.approved}, 거부 ${data.rejected}, 미결정 ${data.pending})<br><span style="font-size:0.75rem;color:var(--text-secondary,#94a3b8)">구현 요청이 전달되었습니다. 진행 상황은 Slack으로 알려드립니다.</span>`;
             statusEl.style.color = "var(--accent, #22c55e)";
             submitBtn.disabled = true;
             submitBtn.style.opacity = "0.4";
             submitBtn.style.cursor = "default";
             resetBtn.style.display = "inline-block";
+            loadImplementationStatus(date);
         } else {
             statusEl.textContent = data.error || "전송 실패";
             statusEl.style.color = "#ef4444";
@@ -596,6 +645,7 @@ async function loadReview(date) {
         els[3].innerHTML = renderSolutions(solutions);
         els[4].innerHTML = renderRecommendations(recs, date);
         await loadActionStates(date);
+        await loadImplementationStatus(date);
         els[5].innerHTML = renderAnalysis(sections);
 
         els[6].innerHTML = typeof marked !== "undefined" && marked.parse ? marked.parse(md) : md.replace(/</g, "&lt;").replace(/\n/g, "<br>");
