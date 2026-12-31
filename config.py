@@ -48,7 +48,14 @@ LONG_TERM_STRATEGIES = set()  # 오늘은 당일 전략만 운영
 LONG_TERM_STOP_LOSS_PCT = -0.03   # -3% 손절
 LONG_TERM_TRAILING_STOP_PCT = -0.05  # 고점 대비 -5%
 LONG_TERM_TRAILING_ACTIVATE_PCT = 0.05  # +5% 이상 올라야 트레일링 활성화
-MIN_HOLD_SEC = 300  # 최소 보유 시간 5분
+MIN_HOLD_SEC = 300  # 최소 보유 시간 5분 (기본값)
+STRATEGY_HOLD_SEC = {
+    "rsi_momentum": 180,      # 3분 — 단기 반등
+    "orb_breakout": 300,      # 5분 — 현행 유지
+    "volume_momentum": 600,   # 10분 — 모멘텀 추종
+    "ema_crossover": 900,     # 15분 — 중기 추세
+    "vwap_reversion": 300,    # 5분 — 평균 회귀
+}
 MIN_SELL_PROFIT_PCT = 0.02  # 전략 SELL 시그널 시 최소 수익률 2% 이상이어야 매도 (이하면 보유)
 COOLDOWN_SAME_SYMBOL_SEC = 600  # 매도 후 같은 종목 10분간 매수 금지
 MAX_TRADES_PER_SYMBOL_PER_DAY = 2  # 종목당 일일 최대 매수 2회
@@ -61,15 +68,7 @@ SCAN_TOP_N = 100  # 거래대금 상위 N개
 MIN_PRICE_USD = 5.0  # $5 이상만
 SCAN_INTERVAL_SEC = 30  # 30초마다 스캔
 
-# Strategy weights (자동 조정됨)
-DEFAULT_STRATEGY_WEIGHTS = {
-    "vwap_reversion": 0.15,
-    "volume_momentum": 0.25,
-    "orb_breakout": 0.25,
-    "ema_crossover": 0.20,
-    "rsi_momentum": 0.15,
-}
-MIN_CONSENSUS_SCORE = 0.3  # 5개 전략 중 2개 합의 시 진입 (가중합 ~0.3)
+MIN_CONSENSUS_SCORE = 0.3  # 독립 판단 모드에서 사용 (참고용)
 
 # Strategy parameters
 VWAP_DEVIATION_ENTRY = 2.0  # VWAP 표준편차 배수
@@ -79,10 +78,6 @@ ORB_WINDOW_MINUTES = 5  # 시가범위 측정 시간 (분)
 
 # Performance tracking
 PERFORMANCE_LOOKBACK_DAYS = 5
-WEIGHT_ADJUST_STEP = 0.05
-MIN_STRATEGY_WEIGHT = 0.10
-MAX_STRATEGY_WEIGHT = 0.60
-STRATEGY_OFF_THRESHOLD = 0.30  # 승률 30% 미만 3일 연속 → OFF
 
 # Slack (Bot Token 방식 우선, 없으면 Webhook 방식)
 SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN", "")

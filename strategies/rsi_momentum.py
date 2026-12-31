@@ -11,7 +11,7 @@ from strategies.base import BaseStrategy, Signal
 logger = logging.getLogger(__name__)
 
 _RSI_PERIOD = 14
-_RSI_OVERSOLD = 35.0       # 과매도 진입 기준 (관대하게)
+_RSI_OVERSOLD = 25.0       # 과매도 진입 기준 (강화)
 _RSI_OVERBOUGHT = 70.0
 _RSI_REVERSAL_DELTA = 3.0  # RSI가 저점에서 N 이상 반등해야 진입
 _MIN_CANDLES = 20
@@ -78,6 +78,8 @@ class RSIMomentum(BaseStrategy):
         if rsi_min_5 <= _RSI_OVERSOLD and rsi_now > rsi_min_5 + _RSI_REVERSAL_DELTA:
             if price_change_3 > 0:
                 confidence = min(0.4 + ((_RSI_OVERSOLD - rsi_min_5) / 30) * 0.3 + vol_ratio * 0.1, 1.0)
+                if confidence < 0.5:
+                    return Signal(self.name, symbol, "HOLD", 0, f"RSI reversal weak: conf={confidence:.0%}")
                 return Signal(
                     self.name, symbol, "BUY", confidence,
                     f"RSI reversal: {rsi_min_5:.0f}->{rsi_now:.0f}, "

@@ -1,4 +1,3 @@
-import json
 import logging
 from flask import Flask, render_template, jsonify, request
 from core.database import TradeDB, get_conn
@@ -139,12 +138,6 @@ def api_pnl_history():
     return jsonify(db.get_pnl_history(30))
 
 
-@app.route("/api/weights")
-@_safe
-def api_weights():
-    return jsonify(db.get_strategy_weights())
-
-
 @app.route("/api/strategy-performance")
 @_safe
 def api_strategy_perf():
@@ -165,18 +158,20 @@ def api_analyst_reports():
 @app.route("/api/system-status")
 @_safe
 def api_system_status():
-    from main import get_system_status
-    return jsonify(get_system_status())
+    from core.registry import get_status
+    status = get_status()
+    return jsonify(dict(status) if status else {})
 
 
 @app.route("/api/health")
 @_safe
 def api_health():
-    from main import get_health, get_system_status
+    from core.registry import get_health, get_status
     health = get_health()
     if health:
         data = health.get_stats()
-        data["system"] = get_system_status()
+        status = get_status()
+        data["system"] = dict(status) if status else {}
         return jsonify(data)
     return jsonify({"error": "Health monitor not initialized"}), 503
 
@@ -190,8 +185,7 @@ def api_config():
         MIN_PRICE_USD, SCAN_INTERVAL_SEC, MIN_CONSENSUS_SCORE,
         VWAP_DEVIATION_ENTRY, VWAP_DEVIATION_EXIT,
         VOLUME_SPIKE_MULTIPLIER, ORB_WINDOW_MINUTES,
-        PERFORMANCE_LOOKBACK_DAYS, WEIGHT_ADJUST_STEP,
-        MIN_STRATEGY_WEIGHT, MAX_STRATEGY_WEIGHT, STRATEGY_OFF_THRESHOLD,
+        PERFORMANCE_LOOKBACK_DAYS,
     )
     return jsonify({
         "market": MARKET,
@@ -209,10 +203,6 @@ def api_config():
         "volume_spike_multiplier": VOLUME_SPIKE_MULTIPLIER,
         "orb_window_minutes": ORB_WINDOW_MINUTES,
         "performance_lookback_days": PERFORMANCE_LOOKBACK_DAYS,
-        "weight_adjust_step": WEIGHT_ADJUST_STEP,
-        "min_strategy_weight": MIN_STRATEGY_WEIGHT,
-        "max_strategy_weight": MAX_STRATEGY_WEIGHT,
-        "strategy_off_threshold": STRATEGY_OFF_THRESHOLD,
     })
 
 
@@ -273,48 +263,10 @@ def api_approve_all_review_actions(date):
     return jsonify({"result": "approved_all", "count": approved})
 
 
-@app.route("/api/proposal")
-@_safe
-def api_proposal():
-    proposal = db.get_pending_proposal()
-    if not proposal:
-        return jsonify({"status": "none"})
-    proposal["current_weights"] = json.loads(proposal["current_weights"])
-    proposal["proposed_weights"] = json.loads(proposal["proposed_weights"])
-    return jsonify(proposal)
-
-
-@app.route("/api/proposal/<int:pid>/approve", methods=["POST"])
-@_safe
-def api_approve(pid):
-    proposal = db.get_pending_proposal()
-    if not proposal or proposal["id"] != pid:
-        return jsonify({"error": "No matching pending proposal"}), 404
-    proposed = json.loads(proposal["proposed_weights"])
-    db.save_strategy_weights(proposed)
-    db.resolve_proposal(pid, "approved")
-    from main import get_aggregator
-    agg = get_aggregator()
-    if agg:
-        agg.update_weights(proposed)
-    return jsonify({"result": "approved", "weights": proposed})
-
-
-@app.route("/api/proposal/<int:pid>/reject", methods=["POST"])
-@_safe
-def api_reject(pid):
-    proposal = db.get_pending_proposal()
-    if not proposal or proposal["id"] != pid:
-        return jsonify({"error": "No matching pending proposal"}), 404
-    db.resolve_proposal(pid, "rejected")
-    return jsonify({"result": "rejected"})
-
-
 @app.route("/api/proxy/holdings")
 @_safe
 def api_proxy_holdings():
-    """봇의 토큰을 사용해 보유종목 조회 (별도 토큰 발급 불필요)."""
-    from main import get_client
+    from core.registry import get_client
     client = get_client()
     if not client:
         return jsonify({"error": "Bot not running"}), 503
@@ -324,7 +276,7 @@ def api_proxy_holdings():
 @app.route("/api/proxy/buying-power")
 @_safe
 def api_proxy_buying_power():
-    from main import get_client
+    from core.registry import get_client
     client = get_client()
     if not client:
         return jsonify({"error": "Bot not running"}), 503
@@ -334,7 +286,7 @@ def api_proxy_buying_power():
 @app.route("/api/proxy/market-calendar")
 @_safe
 def api_proxy_calendar():
-    from main import get_client
+    from core.registry import get_client
     client = get_client()
     if not client:
         return jsonify({"error": "Bot not running"}), 503

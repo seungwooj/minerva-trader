@@ -122,8 +122,7 @@ class MinervaTrader:
         self.rsi = RSIMomentum()
         self.strategies = [self.vwap, self.volume, self.orb, self.ema, self.rsi]
 
-        weights = self.db.get_strategy_weights()
-        self.aggregator = SignalAggregator(weights)
+        self.aggregator = SignalAggregator()
 
         self.orchestrator = Orchestrator.create_default({
             "db": self.db,
@@ -145,6 +144,15 @@ class MinervaTrader:
         _client_ref = self.client
         _health_ref = self.health
         _orchestrator_ref = self.orchestrator
+
+        from core.registry import set_refs
+        set_refs(
+            client=self.client,
+            aggregator=self.aggregator,
+            health=self.health,
+            orchestrator=self.orchestrator,
+            status=_status,
+        )
 
     def start(self):
         _status["started_at"] = datetime.now().isoformat()

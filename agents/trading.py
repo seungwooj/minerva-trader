@@ -292,7 +292,7 @@ class TradingAgent(BaseAgent):
 
                 if result["action"] == "BUY":
                     strats = result.get("strategies", [])
-                    primary = max(strats, key=lambda s: aggregator.weights.get(s, 0)) if strats else ""
+                    primary = strats[0] if strats else ""
                     executor.execute_buy(
                         symbol, current_price, strats,
                         result.get("reason", ""),
@@ -341,6 +341,7 @@ class TradingAgent(BaseAgent):
             STOP_LOSS_PCT, MIN_HOLD_SEC, MIN_SELL_PROFIT_PCT,
             LONG_TERM_STRATEGIES, LONG_TERM_STOP_LOSS_PCT,
             LONG_TERM_TRAILING_STOP_PCT, LONG_TERM_TRAILING_ACTIVATE_PCT,
+            STRATEGY_HOLD_SEC,
         )
 
         db = self.context["db"]
@@ -360,7 +361,8 @@ class TradingAgent(BaseAgent):
 
             entry_time = datetime.fromisoformat(pos["entry_time"])
             hold_secs = (now - entry_time).total_seconds()
-            if hold_secs < MIN_HOLD_SEC:
+            min_hold = STRATEGY_HOLD_SEC.get(strategy, MIN_HOLD_SEC)
+            if hold_secs < min_hold:
                 continue
 
             try:
@@ -430,9 +432,57 @@ class TradingAgent(BaseAgent):
                     )
                     self.emit("trade_executed", {"symbol": symbol, "action": "SELL", "reason": "strategy_sell", "pnl_pct": pnl_pct})
 
+    def _reconcile_positions(self):
+        """장 시작 시 DB ↔ 실제 보유종목 대조. 불일치 자동 보정."""
+        db = self.context["db"]
+        client = self.context["client"]
+        notifier = self.context["notifier"]
+
+        try:
+            holdings = client.get_holding_items()
+        except Exception as e:
+            logger.error("[trading] Reconciliation failed — cannot fetch holdings: %s", e)
+            return
+
+        actual = {}
+        for h in holdings:
+            sym = h.get("symbol", h.get("stockCode", ""))
+            qty = float(h.get("quantity", h.get("holdingQuantity", 0)))
+            if sym and qty > 0:
+                actual[sym] = qty
+
+        db_positions = db.get_positions()
+        db_symbols = {p["symbol"]: p for p in db_positions}
+        changes = []
+
+        for sym in list(db_symbols.keys()):
+            if sym not in actual:
+                db.remove_position(sym)
+                changes.append(f"REMOVE {sym} (DB only)")
+                logger.info("[trading] Reconcile: removed %s (not in actual holdings)", sym)
+
+        for sym, qty in actual.items():
+            if sym not in db_symbols:
+                changes.append(f"SKIP {sym} (actual only, qty={qty})")
+                logger.info("[trading] Reconcile: %s in holdings but not in DB (external buy?)", sym)
+
+        for sym in set(db_symbols) & set(actual):
+            db_qty = db_symbols[sym]["quantity"]
+            if abs(db_qty - actual[sym]) > 0.001:
+                db.update_position_quantity(sym, actual[sym])
+                changes.append(f"UPDATE {sym} qty {db_qty}->{actual[sym]}")
+                logger.info("[trading] Reconcile: %s qty %s -> %s", sym, db_qty, actual[sym])
+
+        if changes:
+            notifier._send_slack(f":mag: *DB Reconciliation* | {len(changes)}건\n" + "\n".join(changes))
+        else:
+            logger.info("[trading] Reconcile: DB and holdings match")
+
     def _evaluate_overnight_positions(self):
         """장 시작 시 오버나잇 보유 포지션 재평가 — 갭다운 등 이상 시 즉시 매도."""
         from config import STOP_LOSS_PCT
+
+        self._reconcile_positions()
 
         db = self.context["db"]
         client = self.context["client"]
@@ -533,7 +583,12 @@ class TradingAgent(BaseAgent):
                 else:
                     hold_candidates.append(pos)
 
-            hold_candidates.sort(key=lambda p: abs(p["_pnl_pct"]))
+            TREND_STRATEGIES = {"ema_crossover", "volume_momentum"}
+            def _overnight_score(p):
+                pnl = p["_pnl_pct"]
+                is_trend = 1 if p.get("strategy", "") in TREND_STRATEGIES else 0
+                return (-is_trend, -pnl)
+            hold_candidates.sort(key=_overnight_score)
             for i, pos in enumerate(hold_candidates):
                 if i < OVERNIGHT_HOLD_MAX:
                     overnight_held.append(pos)
@@ -594,26 +649,6 @@ class TradingAgent(BaseAgent):
         tracker.save_daily_stats(stats)
         summary = db.get_daily_summary()
         notifier.notify_daily_report(summary)
-
-        current_weights = db.get_strategy_weights()
-        proposed_weights = tracker.auto_adjust_weights(apply=False)
-
-        changes = []
-        for s, pw in proposed_weights.items():
-            cw = current_weights.get(s, 0)
-            if abs(pw - cw) > 0.001:
-                direction = "UP" if pw > cw else "DOWN"
-                changes.append(f"{s}: {cw:.0%} → {pw:.0%} ({direction})")
-
-        if changes:
-            reason = "\n".join(changes)
-            db.save_weight_proposal(
-                current_weights, proposed_weights, reason, "",
-            )
-            notifier.notify_proposal(changes)
-            logger.info("[trading] Weight proposal saved: %s", changes)
-        else:
-            logger.info("[trading] No weight changes proposed")
 
         self.emit("post_market")
         logger.info("[trading] Post-market complete — ReviewAgent triggered")

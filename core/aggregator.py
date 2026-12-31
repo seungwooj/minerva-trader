@@ -11,13 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class SignalAggregator:
-    """여러 전략의 신호를 가중 투표로 종합 판단."""
-
-    def __init__(self, weights: dict[str, float]):
-        self.weights = weights
-
-    def update_weights(self, weights: dict[str, float]):
-        self.weights = weights
+    """여러 전략의 독립 판단을 종합한다. 1개라도 BUY면 진입."""
 
     def aggregate(self, signals: list[Signal]) -> dict:
         """각 전략이 독립적으로 판단 — 1개라도 BUY면 진입."""

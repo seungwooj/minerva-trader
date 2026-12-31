@@ -198,6 +198,18 @@ class TradeDB:
         conn.close()
         return [dict(r) for r in rows]
 
+    def remove_position(self, symbol: str):
+        conn = get_conn()
+        conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
+        conn.commit()
+        conn.close()
+
+    def update_position_quantity(self, symbol: str, quantity: float):
+        conn = get_conn()
+        conn.execute("UPDATE positions SET quantity = ? WHERE symbol = ?", (quantity, symbol))
+        conn.commit()
+        conn.close()
+
     def get_today_trades(self) -> list[dict]:
         conn = get_conn()
         today = date.today().isoformat()
