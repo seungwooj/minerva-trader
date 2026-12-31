@@ -61,14 +61,13 @@ class PerformanceTracker:
         })
 
         from core.database import get_conn
-        weights = self.db.get_strategy_weights()
         conn = get_conn()
         for strat, s in stats.get("by_strategy", {}).items():
             win_rate = s.get("win_rate", 0)
             avg_pnl = s.get("avg_pnl", 0)
             conn.execute(
                 "INSERT OR REPLACE INTO strategy_performance (trade_date, strategy, trades_taken, wins, losses, avg_pnl_pct, win_rate, weight) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (d, strat, s["count"], s["wins"], s["losses"], avg_pnl, win_rate, weights.get(strat, 0)),
+                (d, strat, s["count"], s["wins"], s["losses"], avg_pnl, win_rate, 0),
             )
         conn.commit()
         conn.close()
