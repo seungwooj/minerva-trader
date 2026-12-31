@@ -371,8 +371,6 @@ class TradingAgent(BaseAgent):
             entry_time = datetime.fromisoformat(pos["entry_time"])
             hold_secs = (now - entry_time).total_seconds()
             min_hold = STRATEGY_HOLD_SEC.get(strategy, MIN_HOLD_SEC)
-            if hold_secs < min_hold:
-                continue
 
             try:
                 price_data = client.get_price(symbol)
@@ -399,6 +397,10 @@ class TradingAgent(BaseAgent):
                 self.emit("stop_loss_triggered", {"symbol": symbol, "pnl_pct": pnl_pct})
                 pos_count = len(db.get_positions())
                 notifier.notify_stop_loss(symbol, entry_price, current_price, pnl_pct, pos_count)
+                continue
+
+            # 최소 보유시간은 손절에는 적용하지 않는다
+            if hold_secs < min_hold:
                 continue
 
             tp = TAKE_PROFIT_PCT.get(strategy)
