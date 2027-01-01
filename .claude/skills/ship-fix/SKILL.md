@@ -39,7 +39,7 @@ source .venv/bin/activate && P=$(cat data/minerva.pid) && ps -o command= -p $P |
 
 ## 5. 확인
 
-- 프로세스가 하나인지 본다: `pgrep -f 'main.py' | wc -l`
+- 프로세스가 하나인지 본다: `pgrep -f '[Pp]ython main\.py$' | wc -l` (`main.py`로만 찾으면 로그를 기다리는 셸도 함께 세어진다)
 - 재시작한 뒤의 로그에 `ERROR`, `Traceback`이 없고 다음 개장 시각 또는 거래 루프 시작이 찍혔는지 본다.
 - 바꾼 기능을 API로 호출한다. 대시보드가 바뀌었으면 화면까지 본다. API가 정상이어도 화면은 비어 있을 수 있다.
 - 리뷰 항목이면 상태를 `merged`와 PR 번호로 바꾼다.
