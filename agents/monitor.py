@@ -14,7 +14,7 @@ from agents.base import BaseAgent
 logger = logging.getLogger(__name__)
 
 # Claude CLI가 제안할 수 있는 안전한 복구 액션 목록
-SAFE_ACTIONS = {"refresh_token", "restart_scanner", "clear_scanner_cache", "backoff"}
+SAFE_ACTIONS = {"refresh_token"}  # 실제 효과가 있는 조치만
 
 
 class MonitorAgent(BaseAgent):
@@ -61,7 +61,8 @@ class MonitorAgent(BaseAgent):
                 self._escalate(issue)
                 self._issue_streak[key] = 0
 
-    def _handle_action(self, action: str):
+    def _handle_action(self, action: str, escalate_on_failure: bool = True) -> bool:
+        """조치를 실행한다. 토큰 재발급에 실패하면 False."""
         client = self.context["client"]
         notifier = self.context["notifier"]
 
@@ -78,11 +79,14 @@ class MonitorAgent(BaseAgent):
                 self.emit("token_refreshed")
             except Exception as e:
                 logger.error("[monitor] Token refresh failed: %s", e)
-                self._escalate(f"토큰 갱신 실패: {e}")
+                if escalate_on_failure:
+                    self._escalate(f"토큰 갱신 실패: {e}")
+                return False
 
         elif action == "backoff":
             notifier.notify_healing_silent("rate_limit_backoff")
             self.emit("rate_limit_backoff", {"delay": 60})
+        return True
 
     def _check_stale_positions(self):
         db = self.context["db"]
@@ -153,7 +157,7 @@ class MonitorAgent(BaseAgent):
             prompt = (
                 f"Minerva Trader 자동매매 봇에서 문제 발생: {problem}. "
                 f"해결을 위한 단일 액션을 제안해줘. "
-                f"가능한 액션: refresh_token, restart_scanner, clear_scanner_cache, backoff. "
+                f"가능한 액션: refresh_token(토큰 재발급), none(해당 없음). "
                 f"액션 이름만 한 단어로 답변해."
             )
             result = subprocess.run(
@@ -171,8 +175,10 @@ class MonitorAgent(BaseAgent):
 
             if suggested:
                 logger.info("[monitor] Executing suggested action: %s", suggested)
-                self._handle_action(suggested)
-                notifier.notify_healing_complete(problem, suggested)
+                if self._handle_action(suggested, escalate_on_failure=False):
+                    notifier.notify_healing_complete(problem, "토큰 재발급")
+                else:
+                    notifier.notify_healing_failed(problem)
             else:
                 logger.warning("[monitor] Claude suggested unknown action: %s", response)
                 notifier.notify_healing_failed(problem)
