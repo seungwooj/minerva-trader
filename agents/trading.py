@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 
 from agents.base import BaseAgent
+from core.bar_compare import CompletedBarComparer
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ class TradingAgent(BaseAgent):
         self._regular_market_start = ""
         self._regular_market_end = None
         self._closing_sold = False
+        self._bar_comparer = CompletedBarComparer()
 
     def run(self):
         from config import DISABLED_STRATEGIES
@@ -307,6 +309,13 @@ class TradingAgent(BaseAgent):
                         result.get("reason", ""),
                         strategy=primary,
                     )
+
+                # 로그 전용: 진행 중인 봉을 뺀 계산과 비교 (매매에는 반영하지 않음)
+                self._bar_comparer.compare(
+                    symbol, candles, current_price,
+                    [s for s in strategies if s.name not in DISABLED_STRATEGIES],
+                    signals, aggregator,
+                )
 
             except Exception as e:
                 logger.warning("[trading] Error processing %s: %s", symbol, e)
