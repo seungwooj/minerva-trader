@@ -92,7 +92,17 @@ def is_already_implemented(action_key, review_date):
         return False, "not_found"
     status = item.get("implementation_status", "")
     if status in ("pr_created", "merged"):
-        return True, f"already {status} (PR #{item.get('pr_number', '?')})"
+        if item.get("pr_number"):
+            evidence = f"PR #{item['pr_number']}"
+        elif item.get("commit_sha"):
+            evidence = f"commit {item['commit_sha']}"
+        else:
+            evidence = "근거 없음"
+        return True, f"already {status} ({evidence})"
+    if status == "partial":
+        return True, "already partial (일부만 구현, 남은 부분은 수동 확인)"
+    if status == "skipped":
+        return True, "skipped (폐기)"
     if status == "implementing":
         return True, "implementation in progress"
     return False, None
@@ -121,7 +131,7 @@ def analyze_revert_dependencies(action_key, review_date):
 
     conn = get_conn()
     rows = conn.execute(
-        "SELECT * FROM review_actions WHERE review_date=? AND action_key!=? AND implementation_status IN ('pr_created','merged')",
+        "SELECT * FROM review_actions WHERE review_date=? AND action_key!=? AND implementation_status IN ('pr_created','partial','merged')",
         (review_date, action_key),
     ).fetchall()
     conn.close()
@@ -284,7 +294,7 @@ def send_implementation_report(summary):
             lines.append(f"  • {d['title']} → `{d['branch']}`")
 
     if skipped:
-        lines.append(f":white_check_mark: *이미 구현됨 ({len(skipped)}건)*")
+        lines.append(f":fast_forward: *구현 시작 안 함 ({len(skipped)}건)*")
         for s in skipped:
             lines.append(f"  • {s['title']}: {s['reason']}")
 

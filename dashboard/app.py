@@ -313,6 +313,8 @@ def api_implementation_status(date):
             item["implementation_status"] = a.get("implementation_status", "none")
             item["pr_number"] = a.get("pr_number")
             item["branch_name"] = a.get("branch_name")
+            item["commit_sha"] = a.get("commit_sha")
+            item["implementation_note"] = a.get("implementation_note")
         except Exception:
             item["implementation_status"] = "unknown"
             item["pr_number"] = None
