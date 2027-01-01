@@ -69,15 +69,6 @@ class EMACrossover(BaseStrategy):
                     f"Death cross EMA{_EMA_SHORT}/{_EMA_LONG}, vol={vol_ratio:.1f}x"
                 )
 
-        # 추세 지속 중 — 단기 EMA가 장기 EMA 위이고 가격 상승 중
-        if curr_diff > 0 and price_change_5 > 0.001 and vol_ratio >= 0.5:
-            confidence = min(0.3 + vol_ratio * 0.1 + abs(price_change_5) * 5, 0.7)
-            return Signal(
-                self.name, symbol, "BUY", confidence,
-                f"Uptrend: EMA{_EMA_SHORT} > EMA{_EMA_LONG}, "
-                f"vol={vol_ratio:.1f}x, chg={price_change_5*100:.2f}%"
-            )
-
         return Signal(
             self.name, symbol, "HOLD", 0,
             f"EMA diff={curr_diff/closes[-1]*100:.3f}%, vol={vol_ratio:.1f}x"
