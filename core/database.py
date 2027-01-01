@@ -6,9 +6,19 @@ from __future__ import annotations
 
 import sqlite3
 import json
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from pathlib import Path
 from config import DB_PATH
+
+
+# 미국 정규장은 KST 자정을 넘긴다(22:30~05:00 또는 23:30~06:00).
+# 거래는 달력 날짜가 아니라 세션 날짜(장이 끝나는 KST 날짜, 21시에 전환)로 묶는다.
+_SESSION_SHIFT_HOURS = 3
+SESSION_DATE_SQL = f"date(exit_time, '+{_SESSION_SHIFT_HOURS} hours')"
+
+
+def session_date(now: datetime | None = None) -> str:
+    return ((now or datetime.now()) + timedelta(hours=_SESSION_SHIFT_HOURS)).date().isoformat()
 
 
 def get_conn() -> sqlite3.Connection:
@@ -222,15 +232,15 @@ class TradeDB:
 
     def get_today_trades(self) -> list[dict]:
         conn = get_conn()
-        today = date.today().isoformat()
-        rows = conn.execute("SELECT * FROM trade_details WHERE trade_date = ? ORDER BY exit_time DESC", (today,)).fetchall()
+        today = session_date()
+        rows = conn.execute(f"SELECT * FROM trade_details WHERE {SESSION_DATE_SQL} = ? ORDER BY exit_time DESC", (today,)).fetchall()
         conn.close()
         return [dict(r) for r in rows]
 
     def get_daily_summary(self, d: str | None = None) -> dict:
         conn = get_conn()
-        d = d or date.today().isoformat()
-        rows = conn.execute("SELECT * FROM trade_details WHERE trade_date = ?", (d,)).fetchall()
+        d = d or session_date()
+        rows = conn.execute(f"SELECT * FROM trade_details WHERE {SESSION_DATE_SQL} = ?", (d,)).fetchall()
         conn.close()
         if not rows:
             return {"trade_date": d, "total": 0, "wins": 0, "losses": 0, "net_pnl": 0, "net_pnl_pct": 0}

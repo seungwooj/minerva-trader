@@ -35,8 +35,8 @@ document.querySelectorAll(".filter-btn[data-mode]").forEach(btn => {
     });
 });
 
-// Set default dates
-const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Tokyo" });
+// Set default dates (세션 날짜: core/database.py의 session_date와 같이 21시에 전환)
+const today = new Date(Date.now() + 3 * 3600 * 1000).toLocaleDateString("en-CA", { timeZone: "Asia/Tokyo" });
 document.getElementById("trade-date").value = today;
 document.getElementById("trade-from").value = today;
 document.getElementById("trade-to").value = today;

@@ -110,13 +110,12 @@ class MonitorAgent(BaseAgent):
         stats = health.get_stats()
 
         if stats["cycle_count"] > 240:
-            from datetime import date
-            today = date.today().isoformat()
             try:
-                from core.database import get_conn
+                from core.database import get_conn, session_date, SESSION_DATE_SQL
+                today = session_date()
                 conn = get_conn()
                 count = conn.execute(
-                    "SELECT COUNT(*) FROM trade_details WHERE trade_date = ?", (today,)
+                    f"SELECT COUNT(*) FROM trade_details WHERE {SESSION_DATE_SQL} = ?", (today,)
                 ).fetchone()[0]
                 conn.close()
                 if count == 0:
