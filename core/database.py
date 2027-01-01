@@ -430,6 +430,24 @@ class TradeDB:
         conn.close()
         return [dict(r) for r in rows]
 
+    def replace_pending_review_actions(self, review_date: str, actions: list[dict]) -> bool:
+        """날짜의 항목을 리뷰 파일 내용과 맞춘다. 결정했거나 구현이 시작된 항목이 있으면 두고 False."""
+        old = self.get_review_actions(review_date)
+        if any(a["status"] != "pending" or a.get("implementation_status") not in (None, "none") for a in old):
+            return False
+
+        def signature(items):
+            return sorted((a["action_key"], a["title"], a.get("description"), a.get("priority")) for a in items)
+
+        actions = list({a["action_key"]: a for a in actions}.values())
+        if signature(old) != signature(actions):
+            conn = get_conn()
+            conn.execute("DELETE FROM review_actions WHERE review_date = ? AND status = 'pending'", (review_date,))
+            conn.commit()
+            conn.close()
+            self.save_review_actions(review_date, actions)
+        return True
+
     def resolve_review_action(self, action_id: int, status: str):
         conn = get_conn()
         conn.execute(

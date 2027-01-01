@@ -438,8 +438,7 @@ function renderRecommendations(recs, date) {
         html += `<div class="rec-group"><div class="rec-group-label"><span class="action-priority ${prioClass[prio]}">${prioLabel[prio]}</span></div>`;
         for (const r of list) {
             const numTag = r.num ? `<span class="rec-num">#${r.num}</span> ` : "";
-            const safeDesc = r.desc.replace(/&/g,"&amp;").replace(/'/g,"&#39;").replace(/"/g,"&quot;");
-            html += `<div class="rec-item" data-num="${r.num}"><div class="rec-info">${numTag}${r.desc}</div><div class="rec-actions"><button class="rec-btn approve" onclick="approveRec(event,'${date}',${r.num},'${safeDesc}')">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${r.num},'${safeDesc}')">거부</button></div></div>`;
+            html += `<div class="rec-item" data-num="${r.num}"><div class="rec-info">${numTag}${r.desc}</div><div class="rec-actions"><button class="rec-btn approve" onclick="approveRec(event,'${date}',${r.num})">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${r.num})">거부</button></div></div>`;
         }
         html += "</div>";
     }
@@ -492,7 +491,7 @@ function renderAnalysis(sections) {
     return html + "</div>";
 }
 
-async function approveRec(e, date, num, desc) {
+async function approveRec(e, date, num) {
     const actions = await (await fetch(`/api/review-actions/${date}`)).json();
     const action = actions.find(a => a.action_key === `rec_${num}`);
     if (action) {
@@ -503,7 +502,7 @@ async function approveRec(e, date, num, desc) {
     btn.closest(".rec-actions").innerHTML = '<span class="sol-badge resolved">승인됨</span>';
 }
 
-async function rejectRec(e, date, num, desc) {
+async function rejectRec(e, date, num) {
     const actions = await (await fetch(`/api/review-actions/${date}`)).json();
     const action = actions.find(a => a.action_key === `rec_${num}`);
     if (action) {
@@ -609,8 +608,7 @@ async function resetDecisions(date) {
             const num = item.dataset.num;
             const actionsDiv = item.querySelector(".rec-actions");
             if (actionsDiv && !actionsDiv.querySelector(".rec-btn")) {
-                const safeDesc = item.querySelector(".rec-info").textContent.replace(/&/g,"&amp;").replace(/'/g,"&#39;").replace(/"/g,"&quot;");
-                actionsDiv.innerHTML = `<button class="rec-btn approve" onclick="approveRec(event,'${date}',${num},'${safeDesc}')">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${num},'${safeDesc}')">거부</button>`;
+                actionsDiv.innerHTML = `<button class="rec-btn approve" onclick="approveRec(event,'${date}',${num})">승인</button><button class="rec-btn reject" onclick="rejectRec(event,'${date}',${num})">거부</button>`;
             }
         });
     } catch (err) {

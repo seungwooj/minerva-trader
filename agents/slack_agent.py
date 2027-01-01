@@ -134,11 +134,17 @@ class SlackAgent(BaseAgent):
         self.queue_message(Priority.INFO, text)
 
     def _on_review_complete(self, event: Event):
+        error = event.data.get("error")
         action_count = event.data.get("action_count", 0)
-        text = (
-            f":clipboard: *리뷰 완료* | 수정 제안 {action_count}건\n"
-            f"{DASHBOARD_EXTERNAL_URL}"
-        )
+        if error:
+            headline = f":x: *리뷰 생성 실패*\n{error[:200]}"
+        elif event.data.get("ai_failed"):
+            headline = f":warning: *AI 분석 실패* | 규칙 기반 리뷰 생성, 수정 제안 {action_count}건"
+        elif event.data.get("actions_failed"):
+            headline = ":warning: *리뷰 생성* | 수정 제안 목록 읽기 실패"
+        else:
+            headline = f":clipboard: *리뷰 완료* | 수정 제안 {action_count}건"
+        text = f"{headline}\n{DASHBOARD_EXTERNAL_URL}"
         self.queue_message(Priority.INFO, text)
 
     def _on_market_state(self, event: Event):

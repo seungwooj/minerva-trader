@@ -669,21 +669,24 @@ class TradingAgent(BaseAgent):
         tracker = self.context["tracker"]
         db = self.context["db"]
 
-        health.reset_daily()
         from config import OVERNIGHT_HOLD_ENABLED
         if not OVERNIGHT_HOLD_ENABLED:
             executor.close_all_positions("market_close")
-        notifier.reset_daily()
-
-        if self._orchestrator:
-            self._orchestrator.notify_daily_reset()
 
         stats = tracker.calculate_daily_stats()
         tracker.save_daily_stats(stats)
         summary = db.get_daily_summary()
         notifier.notify_daily_report(summary)
 
-        self.emit("post_market")
+        # 초기화는 집계·리포트 뒤에 한다. 리뷰는 비동기로 돌기 때문에 통계를 이벤트에 담아 넘긴다.
+        health_stats = health.get_stats()
+        health.reset_daily()
+        notifier.reset_daily()
+
+        if self._orchestrator:
+            self._orchestrator.notify_daily_reset()
+
+        self.emit("post_market", {"health_stats": health_stats})
         logger.info("[trading] Post-market complete — ReviewAgent triggered")
 
     # ── helpers ───────────────────────────────────────────
