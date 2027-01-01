@@ -422,7 +422,8 @@ class TradingAgent(BaseAgent):
                 if current_price > high_water:
                     high_water = current_price
                     db.update_high_water(symbol, high_water)
-                if pnl_pct >= trailing_activate:
+                # 활성화는 현재 손익이 아니라 고점 기준 (고점이 한 번 도달하면 유지)
+                if (high_water - entry_price) / entry_price >= trailing_activate:
                     drawdown = (current_price - high_water) / high_water
                     if drawdown <= trailing_pct:
                         executor.execute_sell(
