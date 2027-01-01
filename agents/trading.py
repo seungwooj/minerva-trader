@@ -11,9 +11,13 @@ import time
 from datetime import datetime, timezone
 
 from agents.base import BaseAgent
-from core.bar_compare import CompletedBarComparer
 
 logger = logging.getLogger(__name__)
+
+
+def _completed_bars(candles: list[dict], asof: datetime) -> list[dict]:
+    """진행 중인 봉을 뺀다. 1분봉 timestamp 는 봉 종료 시각이라 asof 보다 뒤면 진행 중이다."""
+    return [c for c in candles if datetime.fromisoformat(c["timestamp"]) <= asof]
 
 
 class TradingAgent(BaseAgent):
@@ -30,7 +34,6 @@ class TradingAgent(BaseAgent):
         self._regular_market_start = ""
         self._regular_market_end = None
         self._closing_sold = False
-        self._bar_comparer = CompletedBarComparer()
 
     def run(self):
         from config import DISABLED_STRATEGIES
@@ -282,16 +285,22 @@ class TradingAgent(BaseAgent):
                 break
             symbol = stock["symbol"]
             try:
+                # 조회 전에 시각을 잡는다: 응답을 받는 사이 끝난 봉은 덜 채워졌을 수 있다
+                asof = datetime.now(timezone.utc)
                 candles = client.get_candles(symbol, interval="1m", count=60)
                 if not candles:
                     continue
 
                 if reg_start:
-                    candles = [c for c in candles if c["timestamp"] >= reg_start]
+                    # timestamp == 개장 시각인 봉은 개장 전 1분이라 제외
+                    session_open = datetime.fromisoformat(reg_start)
+                    candles = [c for c in candles if datetime.fromisoformat(c["timestamp"]) > session_open]
                     if len(candles) < 5:
                         continue
 
+                # 현재가는 진행 중인 봉의 최신 값, 지표는 완성된 봉으로만 계산
                 current_price = float(candles[-1]["close"])
+                candles = _completed_bars(candles, asof)
 
                 if orb and reg_start:
                     orb.ensure_opening_range(symbol, client, reg_start)
@@ -312,13 +321,6 @@ class TradingAgent(BaseAgent):
                         result.get("reason", ""),
                         strategy=primary,
                     )
-
-                # 로그 전용: 진행 중인 봉을 뺀 계산과 비교 (매매에는 반영하지 않음)
-                self._bar_comparer.compare(
-                    symbol, candles, current_price,
-                    [s for s in strategies if s.name not in DISABLED_STRATEGIES],
-                    signals, aggregator,
-                )
 
             except Exception as e:
                 logger.warning("[trading] Error processing %s: %s", symbol, e)
@@ -435,7 +437,8 @@ class TradingAgent(BaseAgent):
                         continue
 
             try:
-                candles = client.get_candles(symbol, interval="1m", count=30)
+                asof = datetime.now(timezone.utc)
+                candles = _completed_bars(client.get_candles(symbol, interval="1m", count=30), asof)
             except Exception as e:
                 logger.warning("[trading] Candle fetch failed for %s, skipping strategy sell check: %s", symbol, e)
                 health.record_error("api", f"{symbol}: {e}")
