@@ -89,6 +89,12 @@ class RSIMomentum(BaseStrategy):
         # RSI 상승 모멘텀: RSI 50 돌파 + 가격 상승 + 거래량
         if rsi_prev < 50 <= rsi_now and price_change_3 > 0.001 and vol_ratio >= 0.8:
             confidence = min(0.3 + vol_ratio * 0.1 + price_change_3 * 5, 0.7)
+            if confidence < 0.5:
+                logger.info(
+                    "RSI cross 50 blocked %s: conf=%.1f%% < 50%% (RSI %.0f->%.0f, chg=%.2f%%, vol=%.1fx)",
+                    symbol, confidence * 100, rsi_prev, rsi_now, price_change_3 * 100, vol_ratio,
+                )
+                return Signal(self.name, symbol, "HOLD", 0, f"RSI cross 50 weak: conf={confidence:.0%}")
             return Signal(
                 self.name, symbol, "BUY", confidence,
                 f"RSI cross 50: {rsi_prev:.0f}->{rsi_now:.0f}, "
