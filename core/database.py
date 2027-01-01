@@ -7,7 +7,7 @@ from __future__ import annotations
 import sqlite3
 import json
 import logging
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
 from config import DB_PATH
 
@@ -253,6 +253,36 @@ class TradeDB:
         conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
         conn.commit()
         conn.close()
+
+    def restore_position(self, symbol: str, held_quantity: float) -> dict | None:
+        """DB 에서 빠진 봇 보유분을 positions 에 되살린다.
+
+        최신 거래가 BUY 이고 그 수량이 실제 보유 수량과 0.001 이하로 같을 때만.
+        그 외(직접 산 종목 등)는 건드리지 않고 None.
+        """
+        conn = get_conn()
+        try:
+            buy = conn.execute("SELECT * FROM trades WHERE symbol = ? ORDER BY id DESC LIMIT 1", (symbol,)).fetchone()
+            if not buy or buy["side"] != "BUY" or round(abs(buy["quantity"] - held_quantity), 6) > 0.001:
+                return None
+            signals = json.loads(buy["strategy_signals"] or "[]")
+            # trades.created_at 은 UTC, positions.entry_time 은 로컬 시각
+            bought_at = datetime.fromisoformat(buy["created_at"]).replace(tzinfo=timezone.utc)
+            position = {
+                "symbol": symbol,
+                "quantity": held_quantity,
+                "avg_entry_price": buy["price"],
+                "entry_time": bought_at.astimezone().replace(tzinfo=None).isoformat(),
+                "strategy": signals[0] if signals else "",
+            }
+            conn.execute(
+                "INSERT INTO positions (symbol, quantity, avg_entry_price, entry_time, strategy_signals, high_water_price, strategy) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (symbol, held_quantity, buy["price"], position["entry_time"], buy["strategy_signals"], buy["price"], position["strategy"]),
+            )
+            conn.commit()
+            return position
+        finally:
+            conn.close()
 
     def update_position_quantity(self, symbol: str, quantity: float):
         conn = get_conn()
