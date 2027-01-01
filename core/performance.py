@@ -5,11 +5,15 @@
 from __future__ import annotations
 import json
 import logging
+import threading
 from collections import defaultdict
 from core.database import TradeDB, session_date
 from config import PERFORMANCE_LOOKBACK_DAYS
 
 logger = logging.getLogger(__name__)
+
+# 장 마감 집계와 늦게 온 체결의 재집계가 겹치지 않게 한다
+_STATS_LOCK = threading.Lock()
 
 
 class PerformanceTracker:
@@ -47,6 +51,17 @@ class PerformanceTracker:
         return {"date": d, "summary": summary, "by_strategy": dict(strategy_stats)}
 
     def save_daily_stats(self, stats: dict):
+        with _STATS_LOCK:
+            # 계산 뒤에 반영된 체결을 놓치지 않게 다시 읽는다
+            self._write_daily_stats(self.calculate_daily_stats(stats["date"]))
+
+    def refresh_daily_stats(self, d: str):
+        """이미 집계한 날의 거래가 체결 정보로 바뀌면 다시 집계한다. 집계 전이면 아무것도 하지 않는다."""
+        with _STATS_LOCK:
+            if self.db.has_daily_pnl(d):
+                self._write_daily_stats(self.calculate_daily_stats(d))
+
+    def _write_daily_stats(self, stats: dict):
         d = stats["date"]
         summary = stats["summary"]
 
