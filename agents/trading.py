@@ -539,7 +539,6 @@ class TradingAgent(BaseAgent):
             LONG_TERM_STRATEGIES,
             OVERNIGHT_HOLD_ENABLED,
             OVERNIGHT_SELL_LOSS_PCT, OVERNIGHT_SELL_PROFIT_PCT,
-            OVERNIGHT_MIN_VOLUME,
         )
 
         db = self.context["db"]
@@ -565,22 +564,18 @@ class TradingAgent(BaseAgent):
                     current_price = float(price_data.get("lastPrice", 0))
                     entry_price = float(pos["avg_entry_price"])
                     pnl_pct = (current_price - entry_price) / entry_price if entry_price else 0
-                    volume = int(price_data.get("accTradeVolume", price_data.get("volume", 0)))
                     pos["_current_price"] = current_price
                     pos["_pnl_pct"] = pnl_pct
-                    pos["_volume"] = volume
                 except Exception as e:
                     logger.error("[trading] Price fetch failed for %s: %s", symbol, e)
                     pos["_current_price"] = 0
                     pos["_pnl_pct"] = -999
-                    pos["_volume"] = 0
 
                 if not OVERNIGHT_HOLD_ENABLED:
                     sell_targets.append(pos)
                     continue
 
                 pnl_pct = pos["_pnl_pct"]
-                volume = pos["_volume"]
 
                 if pnl_pct <= OVERNIGHT_SELL_LOSS_PCT:
                     sell_targets.append(pos)
@@ -590,10 +585,6 @@ class TradingAgent(BaseAgent):
                     sell_targets.append(pos)
                     logger.info("[trading] Overnight SELL %s: profit %.2f%% >= %.1f%% (take profit)",
                                 symbol, pnl_pct * 100, OVERNIGHT_SELL_PROFIT_PCT * 100)
-                elif volume > 0 and volume < OVERNIGHT_MIN_VOLUME:
-                    sell_targets.append(pos)
-                    logger.info("[trading] Overnight SELL %s: low volume %d < %d",
-                                symbol, volume, OVERNIGHT_MIN_VOLUME)
                 else:
                     overnight_held.append(pos)
                     logger.info("[trading] Overnight HOLD %s: pnl %.2f%%", symbol, pnl_pct * 100)

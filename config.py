@@ -39,7 +39,6 @@ FORCE_CLOSE_MINUTES_BEFORE = 70  # 장 종료 70분 전 강제 청산 (소수점
 OVERNIGHT_HOLD_ENABLED = True
 OVERNIGHT_SELL_LOSS_PCT = -0.01  # 이 이하 손실은 매도 (stop-loss 동일)
 OVERNIGHT_SELL_PROFIT_PCT = 0.02 # 이 이상 수익은 매도 (이익 확정)
-OVERNIGHT_MIN_VOLUME = 5_000_000 # 일 거래량 최소 기준 (유동성 확보)
 
 # 장기 전략 설정 (EMA Crossover, Volume Momentum — closing sell 제외)
 # LONG_TERM_STRATEGIES = {"ema_crossover", "volume_momentum"}  # TODO: 장기 전략 활성화 시 주석 해제

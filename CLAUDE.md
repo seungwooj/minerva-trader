@@ -16,7 +16,6 @@ US stock day trading bot using Toss Securities Open API.
   - 손실 <= -1% → 매도 (stop-loss 동일)
   - 수익 >= 2% → 매도 (이익 확정)
   - 손실 -1%~0% 또는 수익 0%~2% → 오버나잇 보유 (보유 종목 수 상한 없음)
-  - 거래량 부족 종목 → 매도 (유동성 리스크)
   - 다음날 장 시작 시 갭다운(-1% 이하) 감지 시 즉시 매도
 - Stop loss: -1% per position, no exceptions
 - Strategy SELL signal: only executes when profit >= 2% (MIN_SELL_PROFIT_PCT)
