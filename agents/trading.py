@@ -183,7 +183,7 @@ class TradingAgent(BaseAgent):
                         pos_count = len(db.get_positions())
                         mins_left = int(secs_to_close / 60)
                         notifier.notify_closing_warning(pos_count, mins_left)
-                        logger.info("[trading] Market closing in %.0fs — selling day-trade positions", secs_to_close)
+                        logger.info("[trading] Market closing in %.0fs — checking positions for closing sell", secs_to_close)
                         self._close_day_trade_positions()
                         self._closing_sold = True
 
@@ -537,7 +537,7 @@ class TradingAgent(BaseAgent):
     def _close_day_trade_positions(self):
         from config import (
             LONG_TERM_STRATEGIES,
-            OVERNIGHT_HOLD_ENABLED, OVERNIGHT_HOLD_MAX,
+            OVERNIGHT_HOLD_ENABLED,
             OVERNIGHT_SELL_LOSS_PCT, OVERNIGHT_SELL_PROFIT_PCT,
             OVERNIGHT_MIN_VOLUME,
         )
@@ -553,10 +553,10 @@ class TradingAgent(BaseAgent):
 
         failed = []
         overnight_held = []
+        sold_symbols = []
 
         if day_positions:
             sell_targets = []
-            hold_candidates = []
 
             for pos in day_positions:
                 symbol = pos["symbol"]
@@ -595,23 +595,8 @@ class TradingAgent(BaseAgent):
                     logger.info("[trading] Overnight SELL %s: low volume %d < %d",
                                 symbol, volume, OVERNIGHT_MIN_VOLUME)
                 else:
-                    hold_candidates.append(pos)
-
-            TREND_STRATEGIES = {"ema_crossover", "volume_momentum"}
-            def _overnight_score(p):
-                pnl = p["_pnl_pct"]
-                is_trend = 1 if p.get("strategy", "") in TREND_STRATEGIES else 0
-                return (-is_trend, -pnl)
-            hold_candidates.sort(key=_overnight_score)
-            for i, pos in enumerate(hold_candidates):
-                if i < OVERNIGHT_HOLD_MAX:
                     overnight_held.append(pos)
-                    logger.info("[trading] Overnight HOLD %s: pnl %.2f%% (hold #%d/%d)",
-                                pos["symbol"], pos["_pnl_pct"] * 100, i + 1, OVERNIGHT_HOLD_MAX)
-                else:
-                    sell_targets.append(pos)
-                    logger.info("[trading] Overnight SELL %s: pnl %.2f%% (over max hold %d)",
-                                pos["symbol"], pos["_pnl_pct"] * 100, OVERNIGHT_HOLD_MAX)
+                    logger.info("[trading] Overnight HOLD %s: pnl %.2f%%", symbol, pnl_pct * 100)
 
             for pos in sell_targets:
                 symbol = pos["symbol"]
@@ -626,17 +611,24 @@ class TradingAgent(BaseAgent):
                         logger.warning("[trading] Closing sell failed for %s, retrying...", symbol)
                         import time as _t; _t.sleep(2)
                         sold = executor.execute_sell(symbol, quantity, current_price, "closing_sell_retry")
-                    if not sold:
+                    if sold:
+                        sold_symbols.append(symbol)
+                    else:
                         failed.append(symbol)
                 except Exception as e:
                     logger.error("[trading] Closing sell failed for %s: %s", symbol, e)
                     failed.append(symbol)
 
-        sold_count = len(day_positions) - len(failed) - len(overnight_held)
+        sold_count = len(sold_symbols)
+        realized_pnl = sum(
+            trade["pnl"] for trade in db.get_today_trades()
+            if trade["symbol"] in sold_symbols and trade["exit_reason"].startswith("closing_sell")
+        )
         held_symbols = [p["symbol"] for p in overnight_held]
         logger.info("[trading] Closing sell: %d sold, %d overnight held %s, %d long-term kept",
                     sold_count, len(overnight_held), held_symbols, len(long_positions))
-        notifier.notify_force_close(sold_count, failed if failed else None, overnight_held=held_symbols)
+        notifier.notify_force_close(sold_count, failed if failed else None,
+                                    realized_pnl=realized_pnl, overnight_held=held_symbols)
 
     # ── post-market ───────────────────────────────────────
 
