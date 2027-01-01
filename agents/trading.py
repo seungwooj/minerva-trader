@@ -520,6 +520,18 @@ class TradingAgent(BaseAgent):
 
         for sym, qty in actual.items():
             if sym not in db_symbols:
+                try:
+                    restored = db.restore_position(sym, qty)
+                except Exception as e:
+                    logger.error("[trading] Reconcile: restore failed for %s: %s", sym, e)
+                    restored = None
+                if restored:
+                    changes.append(
+                        f"RESTORE {sym} (qty={qty}, entry=${restored['avg_entry_price']:.2f}, {restored['strategy']})"
+                    )
+                    logger.info("[trading] Reconcile: restored %s from last BUY record (qty=%s, entry=%.2f, strategy=%s)",
+                                sym, qty, restored["avg_entry_price"], restored["strategy"])
+                    continue
                 changes.append(f"SKIP {sym} (actual only, qty={qty})")
                 logger.info("[trading] Reconcile: %s in holdings but not in DB (external buy?)", sym)
 
