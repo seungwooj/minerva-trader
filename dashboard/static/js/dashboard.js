@@ -442,7 +442,7 @@ function renderRecommendations(recs, date) {
         }
         html += "</div>";
     }
-    html += `<div style="margin-top:16px;text-align:center"><button id="submit-btn" class="rec-btn submit" onclick="submitDecisions('${date}')" style="padding:10px 24px;font-size:0.9rem;font-weight:600;background:var(--accent,#2563eb);color:#fff;border:none;border-radius:6px;cursor:pointer">결정 및 리뷰 전송</button><button id="reset-btn" class="rec-btn" onclick="resetDecisions('${date}')" style="display:none;padding:10px 24px;font-size:0.9rem;font-weight:600;margin-left:8px;cursor:pointer">수정</button><span id="submit-status" style="margin-left:12px;font-size:0.8rem"></span></div>`;
+    html += `<div style="margin-top:16px;text-align:center"><button id="submit-btn" class="rec-btn submit" onclick="submitDecisions('${date}')" style="padding:10px 24px;font-size:0.9rem;font-weight:600;background:var(--accent,#2563eb);color:#fff;border:none;border-radius:6px;cursor:pointer">결정 및 리뷰 전송</button><button id="reset-btn" class="rec-btn" onclick="resetDecisions('${date}')" style="display:none;padding:10px 24px;font-size:0.9rem;font-weight:600;margin-left:8px;cursor:pointer">수정</button><div id="submit-status" style="margin-top:8px;font-size:0.8rem"></div></div>`;
     return html + "</div>";
 }
 
@@ -467,15 +467,14 @@ async function loadActionStates(date) {
                 allPending = false;
             }
         }
-        if (hasDecided && !allPending && actions.every(a => a.status !== "pending")) {
-            const submitBtn = document.getElementById("submit-btn");
-            const resetBtn = document.getElementById("reset-btn");
-            if (submitBtn && resetBtn) {
-                submitBtn.disabled = true;
-                submitBtn.style.opacity = "0.4";
-                submitBtn.style.cursor = "default";
-                resetBtn.style.display = "inline-block";
-            }
+        const submitBtn = document.getElementById("submit-btn");
+        const resetBtn = document.getElementById("reset-btn");
+        // 결정한 항목이 하나라도 있으면 고칠 수 있어야 한다.
+        if (resetBtn && hasDecided) resetBtn.style.display = "inline-block";
+        if (submitBtn && hasDecided && !allPending && actions.every(a => a.status !== "pending")) {
+            submitBtn.disabled = true;
+            submitBtn.style.opacity = "0.4";
+            submitBtn.style.cursor = "default";
         }
     } catch (err) {}
 }
@@ -539,12 +538,15 @@ async function loadImplementationStatus(date) {
         const items = await res.json();
         for (const item of items) {
             const label = IMPL_STATUS_LABELS[item.implementation_status];
-            if (!label) continue;
             const color = IMPL_STATUS_COLORS[item.implementation_status] || "#94a3b8";
             const num = item.action_key.replace("rec_", "");
             const el = document.querySelector(`.rec-item[data-num="${num}"]`);
             if (!el) continue;
             let badge = el.querySelector(".impl-status-badge");
+            if (!label) {
+                if (badge) badge.remove();
+                continue;
+            }
             if (!badge) {
                 badge = document.createElement("span");
                 badge.className = "impl-status-badge";
@@ -564,29 +566,76 @@ async function loadImplementationStatus(date) {
     } catch (err) {}
 }
 
+function escapeHtml(text) {
+    return String(text ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function renderSubmitSummary(data) {
+    const muted = "font-size:0.75rem;color:var(--text-secondary,#94a3b8)";
+    const group = (title, lines) => lines.length
+        ? `<div style="margin-top:6px"><strong>${title} (${lines.length}건)</strong>${lines.map(l => `<div>• ${l}</div>`).join("")}</div>`
+        : "";
+    let html = `<div>전송 완료 (승인 ${data.approved}, 거부 ${data.rejected}, 미결정 ${data.pending})</div>`;
+    const impl = data.implementation;
+    if (data.engine_error) {
+        html += `<div style="color:#ef4444">구현 요청 처리에 실패했습니다: ${escapeHtml(data.engine_error)}<br>결정은 저장되어 있습니다. 다시 전송해 주세요.</div>`;
+    } else if (!impl) {
+        html += `<div style="${muted}">결정한 항목이 없어 구현 요청은 없습니다.</div>`;
+    } else {
+        const dispatched = impl.dispatched || [];
+        const skipped = impl.skipped || [];
+        const cancelled = impl.cancelled || [];
+        const reverts = impl.revert_needed || [];
+        let body = group("구현 대기 등록", dispatched.map(d => `${escapeHtml(d.title)} → ${escapeHtml(d.branch)}`));
+        if (dispatched.length) body += `<div style="${muted}">아직 대기 상태입니다. 구현 세션이 처리하면 PR이 만들어지고, 머지는 직접 해 주세요.</div>`;
+        body += group("시작 안 함", skipped.map(s => `${escapeHtml(s.title)}: ${escapeHtml(s.reason)}`));
+        body += group("대기 취소", cancelled.map(c => escapeHtml(c.title)));
+        body += group("되돌림 필요", reverts.map(r => {
+            const notes = [];
+            if ((r.dependencies || []).length) notes.push("겹치는 항목: " + r.dependencies.map(d => d.title).join(", "));
+            if (r.dependency_error) notes.push("의존성 확인 불가: " + r.dependency_error);
+            else if ((r.unchecked || []).length) notes.push("확인 못 한 항목: " + r.unchecked.join(", "));
+            else if (!(r.dependencies || []).length) notes.push("겹치는 항목 없음");
+            return `${escapeHtml(r.title)}: ${escapeHtml(r.implementation_info)}<br><span style="${muted}">${escapeHtml(notes.join(" / "))}</span>`;
+        }));
+        if (reverts.length) body += `<div style="${muted}">되돌림 작업 파일만 만들었습니다. 되돌리기 전까지 코드는 그대로입니다.</div>`;
+        html += body || `<div style="${muted}">새로 시작하거나 취소할 구현이 없습니다.</div>`;
+    }
+    if (data.slack_error) html += `<div style="color:#ef4444">Slack 알림 전송에 실패했습니다.</div>`;
+    return html;
+}
+
+function setSubmitEnabled(btn, enabled) {
+    btn.disabled = !enabled;
+    btn.style.opacity = enabled ? "1" : "0.4";
+    btn.style.cursor = enabled ? "pointer" : "default";
+}
+
 async function submitDecisions(date) {
     const statusEl = document.getElementById("submit-status");
     const submitBtn = document.getElementById("submit-btn");
     const resetBtn = document.getElementById("reset-btn");
     statusEl.textContent = "전송 중...";
+    statusEl.style.color = "";
+    setSubmitEnabled(submitBtn, false);
     try {
         const res = await fetch(`/api/review-actions/${date}/submit`, { method: "POST" });
         const data = await res.json();
         if (data.result === "submitted") {
-            statusEl.innerHTML = `전송 완료 (승인 ${data.approved}, 거부 ${data.rejected}, 미결정 ${data.pending})<br><span style="font-size:0.75rem;color:var(--text-secondary,#94a3b8)">구현 요청이 전달되었습니다. 진행 상황은 Slack으로 알려드립니다.</span>`;
-            statusEl.style.color = "var(--accent, #22c55e)";
-            submitBtn.disabled = true;
-            submitBtn.style.opacity = "0.4";
-            submitBtn.style.cursor = "default";
+            statusEl.innerHTML = renderSubmitSummary(data);
+            // 구현 요청 처리에 실패했으면 결정을 지우지 않고 바로 다시 보낼 수 있게 둔다.
+            if (data.engine_error) setSubmitEnabled(submitBtn, true);
             resetBtn.style.display = "inline-block";
             loadImplementationStatus(date);
         } else {
             statusEl.textContent = data.error || "전송 실패";
             statusEl.style.color = "#ef4444";
+            setSubmitEnabled(submitBtn, true);
         }
     } catch (err) {
         statusEl.textContent = "전송 실패";
         statusEl.style.color = "#ef4444";
+        setSubmitEnabled(submitBtn, true);
     }
 }
 
