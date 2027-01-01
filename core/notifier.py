@@ -206,8 +206,8 @@ class Notifier:
 
     def notify_closing_warning(self, position_count: int, minutes_left: int):
         text = (
-            f":clock3: *마감 준비* | 보유 {position_count}종목 → "
-            f"{minutes_left}분 후 청산 예정"
+            f":clock3: *마감 전 점검* | 보유 {position_count}종목 (장 마감까지 {minutes_left}분)"
+            f" → 손절·익절·거래량 조건에 해당하는 종목만 매도"
         )
         self._send_slack(text)
 
@@ -216,15 +216,17 @@ class Notifier:
         parts = []
         if failed:
             parts.append(
-                f":clock3: *마감 청산* | {sold}개 성공, {len(failed)}개 실패"
+                f":clock3: *마감 전 매도* | {sold}개 성공, {len(failed)}개 실패"
                 f" ({', '.join(failed)})\n"
                 f":point_right: 수동 매도 필요: {DASHBOARD_EXTERNAL_URL}"
             )
-        else:
+        elif sold:
             parts.append(
-                f":white_check_mark: *마감 청산 완료* | {sold}개 포지션 정리"
+                f":white_check_mark: *마감 전 매도* | {sold}개 종목"
                 f" | 실현 P&L: ${realized_pnl:+.2f}"
             )
+        else:
+            parts.append(":white_check_mark: *마감 전 점검* | 매도 대상 없음")
         if overnight_held:
             parts.append(
                 f":crescent_moon: *오버나잇 보유* | {len(overnight_held)}개: {', '.join(overnight_held)}"

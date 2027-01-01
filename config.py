@@ -37,7 +37,6 @@ FORCE_CLOSE_MINUTES_BEFORE = 70  # 장 종료 70분 전 강제 청산 (소수점
 
 # 오버나잇 선별적 보유
 OVERNIGHT_HOLD_ENABLED = True
-OVERNIGHT_HOLD_MAX = 4           # 오버나잇 최대 보유 종목 수
 OVERNIGHT_SELL_LOSS_PCT = -0.01  # 이 이하 손실은 매도 (stop-loss 동일)
 OVERNIGHT_SELL_PROFIT_PCT = 0.02 # 이 이상 수익은 매도 (이익 확정)
 OVERNIGHT_MIN_VOLUME = 5_000_000 # 일 거래량 최소 기준 (유동성 확보)
