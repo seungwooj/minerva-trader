@@ -332,9 +332,9 @@ class Notifier:
 
     def notify_healing_complete(self, cause: str, fix: str):
         text = (
-            f":white_check_mark: *자동 수정 완료*\n"
+            f":white_check_mark: *자동 조치 실행*\n"
             f"원인: {cause}\n"
-            f"수정: {fix}\n봇 재시작 완료"
+            f"조치: {fix}"
         )
         self._send_slack(text)
 

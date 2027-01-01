@@ -42,10 +42,13 @@ class OrderExecutor:
         today = datetime.now().strftime("%Y-%m-%d")
         if self._last_daily_reset != today:
             self._fractional_blocked = False
+            self._blocked_alerted.clear()
             self._last_daily_reset = today
 
-    def release_sell_block(self):
-        """소수점 주문 거부로 막힌 매도를 다시 허용한다."""
+    def release_sell_block(self, new_session: bool = False):
+        """소수점 주문 거부로 막힌 매도를 다시 허용한다. 새 세션이면 긴급 알림도 다시 1회 허용."""
+        if new_session:
+            self._blocked_alerted.clear()
         if self._fractional_blocked:
             logger.info("Fractional sell block released")
         self._fractional_blocked = False
@@ -141,6 +144,7 @@ class OrderExecutor:
             order_id = _order_id(result)
             self.db.record_exit(symbol, quantity, price, reason, order_id=order_id)
             self._record_fill_async(order_id)
+            self._blocked_alerted.discard(symbol)
             pos_count = len(self.db.get_positions())
             from config import MAX_POSITIONS
             self.notifier.notify_trade(
@@ -153,7 +157,6 @@ class OrderExecutor:
             err_str = str(e)
             if "fractional-quantity-outside-regular-hours" in err_str:
                 self._fractional_blocked = True
-                self._blocked_alerted.clear()  # 새 차단마다 알림을 다시 1회 허용
                 logger.warning("Fractional orders blocked by exchange — stopping all sell retries")
                 self.notifier.notify_error("소수점 주문 시간 초과 — 매도 일시 중단", batch=False)
                 return False

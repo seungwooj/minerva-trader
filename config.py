@@ -33,6 +33,7 @@ TAKE_PROFIT_PCT = {
 }
 TRAILING_STOP_PCT = -0.015        # 고점 대비 -1.5% 하락 시 매도 (당일 전략)
 TRAILING_ACTIVATE_PCT = 0.02      # +2% 이상 올라야 트레일링 활성화
+FRACTIONAL_ORDER_CUTOFF_SEC = 3600  # 토스: 소수점 주문은 정규장 종료 1시간 전까지만 접수
 FORCE_CLOSE_MINUTES_BEFORE = 70  # 장 종료 70분 전 강제 청산 (소수점 매도 마감 05:00 전)
 
 # 오버나잇 선별적 보유

@@ -80,7 +80,7 @@ class TradingAgent(BaseAgent):
                     notifier.notify_trading_start(end_str, 100)
                     self.emit("market_open")
                     self._update_exchange_rate()
-                    self.context["executor"].release_sell_block()
+                    self.context["executor"].release_sell_block(new_session=True)
                     self._evaluate_overnight_positions()
                     return True
 
@@ -122,9 +122,8 @@ class TradingAgent(BaseAgent):
         if wait_sec > 0:
             logger.info("[trading] Sleeping %d min until market open", int(wait_sec) // 60)
             while wait_sec > 0 and self.is_running:
-                chunk = min(wait_sec, 60)
-                self._sleep(chunk)
-                wait_sec -= chunk
+                self._sleep(min(wait_sec, 60))
+                wait_sec = (market_open_dt - datetime.now(timezone.utc)).total_seconds()
 
         if not self.is_running:
             return False
@@ -139,7 +138,7 @@ class TradingAgent(BaseAgent):
         notifier.notify_trading_start(end_str, 100)
         self.emit("market_open")
         self._update_exchange_rate()
-        self.context["executor"].release_sell_block()
+        self.context["executor"].release_sell_block(new_session=True)
         self._evaluate_overnight_positions()
         return True
 
@@ -147,7 +146,7 @@ class TradingAgent(BaseAgent):
 
     def _trading_loop(self):
         from config import (
-            SCAN_INTERVAL_SEC, FORCE_CLOSE_MINUTES_BEFORE,
+            SCAN_INTERVAL_SEC, FORCE_CLOSE_MINUTES_BEFORE, FRACTIONAL_ORDER_CUTOFF_SEC,
             WARMUP_MINUTES, DISABLED_STRATEGIES,
         )
 
@@ -188,6 +187,10 @@ class TradingAgent(BaseAgent):
                         logger.info("[trading] Market closing in %.0fs — checking positions for closing sell", secs_to_close)
                         self._close_day_trade_positions()
                         self._closing_sold = True
+
+                # 소수점 주문 접수 시간 안에서 난 거부는 일시적인 것이므로 이번 주기에 다시 시도한다
+                if self._regular_market_end and secs_to_close > FRACTIONAL_ORDER_CUTOFF_SEC:
+                    self.context["executor"].release_sell_block()
 
                 self._update_positions_pnl()
                 self._check_positions()
@@ -429,7 +432,12 @@ class TradingAgent(BaseAgent):
                         self.emit("trade_executed", {"symbol": symbol, "action": "SELL", "reason": "trailing_stop", "pnl_pct": pnl_pct})
                         continue
 
-            candles = client.get_candles(symbol, interval="1m", count=30)
+            try:
+                candles = client.get_candles(symbol, interval="1m", count=30)
+            except Exception as e:
+                logger.warning("[trading] Candle fetch failed for %s, skipping strategy sell check: %s", symbol, e)
+                health.record_error("api", f"{symbol}: {e}")
+                continue
             if strategy:
                 entry_strats = [s for s in strategies if s.name == strategy]
             else:
