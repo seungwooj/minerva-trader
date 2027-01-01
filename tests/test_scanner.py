@@ -1,4 +1,4 @@
-"""레버리지/인버스 ETF 제외. 실행: python -m unittest tests.test_scanner"""
+"""레버리지 ETF 제외(-1배 인버스는 허용). 실행: python -m unittest tests.test_scanner"""
 import unittest
 
 from core.scanner import Scanner
@@ -14,6 +14,7 @@ INFO = {
     "IDX": {"securityType": "ETF", "leverageFactor": "1.0", "englishName": "Index ETF"},
     "UP2": {"securityType": "ETF", "leverageFactor": "2.0", "englishName": "Daily Target ETF"},
     "INV": {"securityType": "ETF", "leverageFactor": "-1.0", "englishName": "Short Index ETF"},
+    "IN2": {"securityType": "ETF", "leverageFactor": "-2.0", "englishName": "Daily Target ETF"},
     "NOF": {"securityType": "FOREIGN_ETF", "leverageFactor": None, "englishName": "Daily 3X Shares"},
     "TQQQ": {"securityType": "ETF", "leverageFactor": None, "englishName": "ProShares"},
 }
@@ -38,7 +39,7 @@ class ScannerFilterTest(unittest.TestCase):
         return [s["symbol"] for s in scanner.scan()]
 
     def test_excludes_by_leverage_factor(self):
-        self.assertEqual(self.symbols(Scanner(FakeClient())), ["AAA", "IDX"])
+        self.assertEqual(self.symbols(Scanner(FakeClient())), ["AAA", "IDX", "INV"])
 
     def test_stock_info_is_requested_once(self):
         client = FakeClient()
@@ -51,9 +52,9 @@ class ScannerFilterTest(unittest.TestCase):
         client = FakeClient(fail=True)
         scanner = Scanner(client)
         with self.assertLogs("core.scanner", "WARNING"):
-            self.assertEqual(self.symbols(scanner), ["AAA", "IDX", "UP2", "INV", "NOF"])
+            self.assertEqual(self.symbols(scanner), ["AAA", "IDX", "UP2", "INV", "IN2", "NOF"])
         client.fail = False
-        self.assertEqual(self.symbols(scanner), ["AAA", "IDX"])
+        self.assertEqual(self.symbols(scanner), ["AAA", "IDX", "INV"])
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import re
 
 logger = logging.getLogger(__name__)
 
-# 레버리지/인버스 ETF 필터 (변동성 과다 → 데이트레이딩에 부적합)
+# 레버리지 ETF 필터 (변동성 과다 → 데이트레이딩에 부적합). -1배 인버스는 허용한다.
 # 판단 기준은 종목 정보의 leverageFactor. 아래 코드 목록은 종목 정보를 못 받았을 때도 작동한다.
 ETF_SECURITY_TYPES = frozenset({"ETF", "FOREIGN_ETF", "ETN"})
 STOCK_INFO_BATCH = 200  # /api/v1/stocks 한 번에 조회할 수 있는 최대 종목 수
@@ -30,15 +30,15 @@ LEVERAGED_ETF_SYMBOLS = frozenset({
 })
 
 
-def is_leveraged_or_inverse(symbol: str, info: dict | None) -> bool:
-    """레버리지(2x, 3x 등)이거나 인버스(음수 배수)면 True."""
+def is_leveraged(symbol: str, info: dict | None) -> bool:
+    """배수의 크기가 1을 넘으면(2, 3, -2, -3 등) True."""
     if symbol in LEVERAGED_ETF_SYMBOLS:
         return True
     if not info:
         return False
     factor = info.get("leverageFactor")
     if factor is not None:
-        return float(factor) != 1.0
+        return abs(float(factor)) > 1.0
     # 배수가 비어 있는 ETF/ETN 만 영문 이름으로 판단한다. 일반 주식(예: Ultra Clean)은 제외하지 않는다
     return (info.get("securityType") in ETF_SECURITY_TYPES
             and bool(LEVERAGED_ETF_PATTERN.search(info.get("englishName") or "")))
@@ -59,8 +59,8 @@ class Scanner:
                 for info in self.client.get_stocks(missing[i:i + STOCK_INFO_BATCH]):
                     symbol = info["symbol"]
                     self._stock_info[symbol] = info
-                    if symbol not in LEVERAGED_ETF_SYMBOLS and is_leveraged_or_inverse(symbol, info):
-                        logger.info("Excluding leveraged/inverse ETF: %s (factor %s)",
+                    if symbol not in LEVERAGED_ETF_SYMBOLS and is_leveraged(symbol, info):
+                        logger.info("Excluding leveraged ETF: %s (factor %s)",
                                     symbol, info.get("leverageFactor"))
         except Exception as e:
             # 조회가 안 되면 코드 목록만으로 거르고 다음 스캔에서 다시 시도한다
@@ -86,7 +86,7 @@ class Scanner:
             if sym in EXCLUDED_BUY_SYMBOLS:
                 continue
             name = stock.get("name", sym)
-            if is_leveraged_or_inverse(sym, self._stock_info.get(sym)):
+            if is_leveraged(sym, self._stock_info.get(sym)):
                 continue
             filtered.append({
                 "symbol": sym,
