@@ -121,8 +121,8 @@ class TossClient:
                 return group
         return "MARKET_DATA"
 
-    def _parse_response(self, resp: httpx.Response, path: str):
-        group = self._group_for_path(path)
+    def _parse_response(self, resp: httpx.Response, path: str, group: str | None = None):
+        group = group or self._group_for_path(path)
         self._rl.update(group, resp.headers)
 
         if resp.status_code == 204:
@@ -337,6 +337,20 @@ class TossClient:
     def cancel_order(self, order_id: str) -> dict:
         result = self._request("POST", f"/api/v1/orders/{order_id}/cancel", need_account=True)
         return result["result"]
+
+    def get_order(self, order_id: str, timeout: float = 3.0) -> dict:
+        """주문 상세를 1회 조회한다 (체결 기록용).
+
+        재시도와 토큰 발급을 하지 않는다. 토큰은 1개만 유효하므로, 보조 스레드가
+        새로 발급하면 거래 스레드의 토큰이 폐기될 수 있다.
+        """
+        if not self._token or not self._account_seq:
+            raise TossAPIError("not_ready", "No token or account yet")
+        # 같은 /api/v1/orders 아래지만 rate limit 그룹은 주문(ORDER)과 다르다
+        self._rl.wait("ORDER_HISTORY")
+        path = f"/api/v1/orders/{order_id}"
+        resp = self._http.get(path, headers={"X-Tossinvest-Account": self._account_seq}, timeout=timeout)
+        return self._parse_response(resp, path, group="ORDER_HISTORY")["result"]
 
     def get_open_orders(self) -> list:
         body = self._request("GET", "/api/v1/orders", need_account=True, params={"market": "us", "status": "OPEN"})
