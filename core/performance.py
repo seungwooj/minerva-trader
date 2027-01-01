@@ -23,7 +23,7 @@ class PerformanceTracker:
         summary = self.db.get_daily_summary(d)
         trades = summary.get("trades", [])
 
-        strategy_stats = defaultdict(lambda: {"wins": 0, "losses": 0, "even": 0, "total_pnl": 0, "count": 0})
+        strategy_stats = defaultdict(lambda: {"wins": 0, "losses": 0, "even": 0, "total_pnl": 0, "total_pnl_pct": 0, "count": 0})
         for trade in trades:
             signals = json.loads(trade.get("strategy_signals", "[]"))
             pnl = trade.get("pnl", 0) or 0
@@ -31,6 +31,7 @@ class PerformanceTracker:
             stats = strategy_stats[primary]
             stats["count"] += 1
             stats["total_pnl"] += pnl
+            stats["total_pnl_pct"] += trade.get("pnl_pct", 0) or 0
             if pnl > 0:
                 stats["wins"] += 1
             elif pnl < 0:
@@ -41,6 +42,7 @@ class PerformanceTracker:
         for strat, stats in strategy_stats.items():
             stats["win_rate"] = stats["wins"] / stats["count"] if stats["count"] > 0 else 0
             stats["avg_pnl"] = stats["total_pnl"] / stats["count"] if stats["count"] > 0 else 0
+            stats["avg_pnl_pct"] = stats["total_pnl_pct"] / stats["count"] if stats["count"] > 0 else 0
 
         return {"date": d, "summary": summary, "by_strategy": dict(strategy_stats)}
 
@@ -63,10 +65,10 @@ class PerformanceTracker:
         conn = get_conn()
         for strat, s in stats.get("by_strategy", {}).items():
             win_rate = s.get("win_rate", 0)
-            avg_pnl = s.get("avg_pnl", 0)
+            avg_pnl_pct = s.get("avg_pnl_pct", 0)
             conn.execute(
                 "INSERT OR REPLACE INTO strategy_performance (trade_date, strategy, trades_taken, wins, losses, avg_pnl_pct, win_rate, weight) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (d, strat, s["count"], s["wins"], s["losses"], avg_pnl, win_rate, 0),
+                (d, strat, s["count"], s["wins"], s["losses"], avg_pnl_pct, win_rate, 0),
             )
         conn.commit()
         conn.close()
