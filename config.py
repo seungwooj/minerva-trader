@@ -60,7 +60,27 @@ COOLDOWN_SAME_SYMBOL_SEC = 600  # 매도 후 같은 종목 10분간 매수 금�
 MAX_TRADES_PER_SYMBOL_PER_DAY = 2  # 종목당 일일 최대 매수 2회
 MAX_TRADES_PER_STRATEGY_PER_DAY = 15  # 전략당 일일 최대 거래 (rsi 과매매 방지)
 WARMUP_MINUTES = 30  # 개장 후 30분 워밍업 (매수 금지)
-DISABLED_STRATEGIES = {"vwap_reversion"}  # 임시 비활성화 (손절 로직 검증 후 해제)
+# 장중(1분봉) 전략은 모두 새로 사지 않는다. 이미 산 종목만 아래 기존 매도 규칙으로 정리한다.
+DISABLED_STRATEGIES = {"vwap_reversion", "volume_momentum", "orb_breakout", "ema_crossover", "rsi_momentum"}
+
+# ── 일봉 전략 (2027-01-02 확정). 장 마감 뒤 판단하고 다음 개장에 주문 ──
+DAILY_STRATEGY_SLOTS = {  # 전략별 최대 보유 종목 수. 전체 한도는 MAX_POSITIONS
+    "daily_breakout": 3,       # 신고가 돌파 (상승장에서만)
+    "daily_pullback": 3,       # 상승장 눌림목
+    "daily_bear_pullback": 3,  # 하락장 눌림목 (주식 + ETF)
+    "daily_defensive": 2,      # 금·은·채권 ETF 돌파
+    "daily_inverse": 2,        # 하락 추세의 반등에 -1배 인버스
+}
+DAILY_MARKET_SYMBOL = "SPY"    # 이 종목이 200일 평균 아래면 하락장
+DAILY_BREAKOUT_DAYS = 55       # 직전 55일 최고가를 넘으면 돌파
+DAILY_EXIT_LOW_DAYS = 20       # 돌파 전략 매도: 직전 20일 최저가 이탈
+DAILY_RSI_BUY = 5              # 눌림목 매수: 2일 RSI 5 미만
+DAILY_MAX_HOLD_DAYS = 10       # 눌림목, 인버스 최대 보유 거래일
+DAILY_INVERSE_STOP_PCT = -0.03 # 인버스 손절 (종가 기준)
+DAILY_DEFENSIVE_SYMBOLS = ("GLD", "SLV", "TLT", "IEF")
+DAILY_INVERSE_SYMBOLS = {"SH": "SPY", "PSQ": "QQQ", "RWM": "IWM", "DOG": "DIA"}
+DAILY_EXCLUDED_ETFS = frozenset({"USO", "DBC", "UUP", "UNG"})  # 외국인 매도 대금 10% 원천징수(PTP) 가능
+DAILY_BUY_WINDOW_MIN = 30      # 개장 뒤 이 시간 안에 못 사면 그날은 포기
 
 # Scanner
 SCAN_TOP_N = 100  # 거래대금 상위 N개

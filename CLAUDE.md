@@ -1,12 +1,13 @@
 # Minerva Trader
 
-US stock day trading bot using Toss Securities Open API.
+US stock trading bot using Toss Securities Open API. 일봉으로 판단하고 며칠~몇 주 보유한다.
 
 ## Architecture
 
 - `main.py` — Entry point, 프로세스 하나에서 아래를 모두 실행
 - `agents/` — 봇 안의 스레드 (Trading, Monitor, Slack, Review, Dashboard)와 이벤트를 전달하는 Orchestrator. 매매 판단은 고정 로직이며 AI를 쓰지 않는다.
-- `strategies/` — VWAP Reversion(비활성), Volume Momentum, ORB Breakout, EMA Crossover, RSI Momentum
+- `strategies/daily.py` — 일봉 전략 5개 (운영 중). 나머지 파일은 꺼진 장중 전략
+- `core/daily_plan.py` — 매일의 매매 계획 작성과 개장 주문
 - `core/` — Scanner, Aggregator, Risk Manager, Executor, DB, Performance Tracker, Health, Notifier, Implementation Engine
 - `api/` — Toss Securities REST & WebSocket clients
 - `dashboard/` — Flask web dashboard (port 8080)
@@ -20,25 +21,23 @@ Claude가 하는 일은 봇 밖에 있다.
 
 ## Key Rules
 
-- 선별적 오버나잇 보유: 장 마감 70분 전 조건부 청산 (fractional share deadline)
-  - 손실 <= -1% → 매도 (stop-loss 동일)
-  - 수익 >= 2% → 매도 (이익 확정)
-  - 손실 -1%~0% 또는 수익 0%~2% → 오버나잇 보유 (보유 종목 수 상한 없음)
-  - 다음날 장 시작 시 갭다운(-1% 이하) 감지 시 즉시 매도
-- Stop loss: -1% per position, no exceptions (최소 보유 시간 중에도 적용)
-- Strategy SELL signal: only executes when profit >= 2% (MIN_SELL_PROFIT_PCT)
-  - Profit >= 2% + SELL signal → sell
-  - Profit 0%~2% + SELL signal → hold (let profit grow)
-  - Loss 0%~-1% + SELL signal → hold (wait for recovery)
-  - Loss <= -1% → stop-loss sell (overrides everything)
-- Take profit: VWAP/RSI 2% fixed, others trailing stop (+2% activate, -1.5% from peak)
-- Max 10 simultaneous positions, 2 per strategy
-- Any single strategy BUY signal triggers entry (independent judgment)
-- Only the entry strategy can trigger a SELL for that position
-- Min hold time: 전략별 3~15분 (`STRATEGY_HOLD_SEC`), cooldown after sell: 10 min same symbol
-- Max 2 buys per symbol per day
-- 30 min warmup after market open (scan only, no buys)
-- 지표는 완성된 1분봉으로만 계산한다. 캔들 `timestamp`는 봉이 끝나는 시각이다.
+하루 흐름: 장 마감 → 완성된 일봉으로 계획을 만들어 Slack 알림(`data/daily_plan.json`) → 다음 개장에 매도 먼저, 그다음 매수. 장중에는 새로 판단하지 않는다.
+
+하락장은 SPY 종가가 200일 평균 아래인 상태다.
+
+| 전략 | 매수 | 매도 | 자리 |
+|---|---|---|---|
+| `daily_breakout` | 상승장, 200일 평균 위, 55일 신고가 (주식) | 20일 최저가 이탈 | 3 |
+| `daily_pullback` | 상승장, 200일 평균 위, 2일 RSI < 5 (주식) | 5일 평균 회복 또는 10거래일 | 3 |
+| `daily_bear_pullback` | 하락장, 200일 평균 위, 2일 RSI < 5 (주식 + ETF) | 위와 같음 | 3 |
+| `daily_defensive` | GLD·SLV·TLT·IEF 가 200일 평균 위, 55일 신고가 | 20일 최저가 이탈 | 2 |
+| `daily_inverse` | 지수가 200일 평균 아래에서 3일 연속 상승 → SH·PSQ·RWM·DOG | -3%(종가) 또는 10거래일 | 2 |
+
+- 전체 최대 10종목, 종목당 자본의 10%. 잔고가 모자라면 사지 않는다.
+- 후보가 많으면 최근 5일 거래대금이 큰 순서. 대상은 거래대금 상위 100종목이고 레버리지 ETF는 제외한다.
+- 개장 30분 안에 못 사면 그날은 포기한다. 못 판 종목은 다음 계획에서 이어서 판다.
+- 일봉 전략에는 고정 손절·익절, 마감 전 정리, 갭 매도가 없다(인버스만 -3%). 손실 -1%를 이상으로 보지 않는다.
+- 장중 전략(`ema_crossover` 등)은 새로 사지 않는다. 이미 산 종목만 기존 규칙(-1% 손절, +2% 익절 또는 트레일링, 마감 70분 전 정리)으로 판다.
 - Toss API token is single-use per client — never issue tokens from separate processes
 - PID file (flock) ensures single bot instance
 

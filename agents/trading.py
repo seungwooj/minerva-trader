@@ -11,6 +11,8 @@ import time
 from datetime import datetime, timezone
 
 from agents.base import BaseAgent
+from core.daily_plan import DailyPlanner
+from strategies.daily import is_daily
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,7 @@ class TradingAgent(BaseAgent):
         self._regular_market_start = ""
         self._regular_market_end = None
         self._closing_sold = False
+        self._daily = DailyPlanner(context)
 
     def run(self):
         from config import DISABLED_STRATEGIES
@@ -51,7 +54,7 @@ class TradingAgent(BaseAgent):
     # ── market open detection ─────────────────────────────
 
     def _wait_for_market_open(self) -> bool:
-        from config import DISABLED_STRATEGIES
+        from config import DAILY_STRATEGY_SLOTS, DISABLED_STRATEGIES
 
         client = self.context["client"]
         notifier = self.context["notifier"]
@@ -62,6 +65,7 @@ class TradingAgent(BaseAgent):
         # 1) 캘린더 API 한 번만 호출해서 개장/폐장 시각 확정
         market_open_dt = None
         market_close_dt = None
+        cal = None
         try:
             cal = client.get_us_market_calendar()
             now = datetime.now(timezone.utc)
@@ -85,6 +89,8 @@ class TradingAgent(BaseAgent):
                     self._update_exchange_rate()
                     self.context["executor"].release_sell_block(new_session=True)
                     self._evaluate_overnight_positions()
+                    if not self._daily.prepare(start, cal, allow_buys=False):
+                        notifier.notify_critical("일봉 매매 계획을 만들지 못했습니다 — 일봉 전략 종목의 매도 판단 확인 필요")
                     return True
 
             # 아직 안 열렸으면 다음 개장 시각 결정
@@ -116,17 +122,24 @@ class TradingAgent(BaseAgent):
             return False
 
         # 2) 장 준비 알림
-        active = [s.name for s in strategies]
-        notifier.notify_market_ready(active, DISABLED_STRATEGIES)
+        active = [*DAILY_STRATEGY_SLOTS, *(s.name for s in strategies if s.name not in DISABLED_STRATEGIES)]
+        notifier.notify_market_ready(active, set())
+        planned = self._daily.prepare(market_open_dt, cal)
 
         # 3) 개장 시각까지 sleep (API 호출 없음)
         now = datetime.now(timezone.utc).astimezone(market_open_dt.tzinfo)
         wait_sec = (market_open_dt - now).total_seconds()
         if wait_sec > 0:
             logger.info("[trading] Sleeping %d min until market open", int(wait_sec) // 60)
+            waited = 0
             while wait_sec > 0 and self.is_running:
                 self._sleep(min(wait_sec, 60))
+                waited += 1
+                if not planned and waited % 10 == 0:  # 일봉이 늦게 확정될 수 있어 10분마다 다시 시도
+                    planned = self._daily.prepare(market_open_dt, cal)
                 wait_sec = (market_open_dt - datetime.now(timezone.utc)).total_seconds()
+        if not planned:
+            notifier.notify_critical("일봉 매매 계획을 만들지 못했습니다 — 오늘은 일봉 전략의 매수·매도가 없습니다")
 
         if not self.is_running:
             return False
@@ -184,16 +197,20 @@ class TradingAgent(BaseAgent):
 
                     if secs_to_close <= close_before_sec and not self._closing_sold:
                         db = self.context["db"]
-                        pos_count = len(db.get_positions())
-                        mins_left = int(secs_to_close / 60)
-                        notifier.notify_closing_warning(pos_count, mins_left)
-                        logger.info("[trading] Market closing in %.0fs — checking positions for closing sell", secs_to_close)
-                        self._close_day_trade_positions()
+                        pos_count = sum(not is_daily(p.get("strategy")) for p in db.get_positions())
+                        if pos_count:  # 일봉 전략 종목은 마감 때 팔지 않는다
+                            mins_left = int(secs_to_close / 60)
+                            notifier.notify_closing_warning(pos_count, mins_left)
+                            logger.info("[trading] Market closing in %.0fs — checking positions for closing sell", secs_to_close)
+                            self._close_day_trade_positions()
                         self._closing_sold = True
 
                 # 소수점 주문 접수 시간 안에서 난 거부는 일시적인 것이므로 이번 주기에 다시 시도한다
                 if self._regular_market_end and secs_to_close > FRACTIONAL_ORDER_CUTOFF_SEC:
                     self.context["executor"].release_sell_block()
+
+                if self._regular_market_start:
+                    self._daily.execute(datetime.fromisoformat(self._regular_market_start), now, self._fetch_price)
 
                 self._update_positions_pnl()
                 self._check_positions()
@@ -214,7 +231,7 @@ class TradingAgent(BaseAgent):
                     except Exception:
                         pass
 
-                if can_buy:
+                if can_buy and any(s.name not in DISABLED_STRATEGIES for s in self.context["strategies"]):
                     self._scan_and_trade()
 
                 health.record_cycle_ok()
@@ -370,7 +387,7 @@ class TradingAgent(BaseAgent):
         health = self.context["health"]
         strategies = self.context["strategies"]
 
-        positions = db.get_positions()
+        positions = [p for p in db.get_positions() if not is_daily(p.get("strategy"))]
         now = datetime.now()
         for pos in positions:
             symbol = pos["symbol"]
@@ -558,7 +575,7 @@ class TradingAgent(BaseAgent):
         executor = self.context["executor"]
         notifier = self.context["notifier"]
 
-        positions = db.get_positions()
+        positions = [p for p in db.get_positions() if not is_daily(p.get("strategy"))]
         # 장중 재시작: 이번 개장 뒤에 산 포지션은 이월분이 아니다 (entry_time 은 로컬 시각)
         if self._regular_market_start:
             session_open = datetime.fromisoformat(self._regular_market_start)
@@ -609,7 +626,7 @@ class TradingAgent(BaseAgent):
         executor = self.context["executor"]
         notifier = self.context["notifier"]
 
-        positions = db.get_positions()
+        positions = [p for p in db.get_positions() if not is_daily(p.get("strategy"))]
         day_positions = [p for p in positions if p.get("strategy", "") not in LONG_TERM_STRATEGIES]
         long_positions = [p for p in positions if p.get("strategy", "") in LONG_TERM_STRATEGIES]
 

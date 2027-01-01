@@ -1,7 +1,9 @@
 """재생 엔진: 손으로 계산한 결과와 대조. 실행: python -m unittest tests.test_replay"""
 import random
 import unittest
+from unittest.mock import patch
 
+import config
 from backtest.replay import ReplayError, Session, replay
 from strategies.base import BaseStrategy, Signal
 
@@ -30,7 +32,9 @@ class Scripted(BaseStrategy):
 
 
 def run(data, strategy, sessions=(S1,)):
-    return replay(sessions, lambda s: data[s.date], strategies=[strategy])
+    # 장중 전략은 운영 설정에서 꺼져 있다
+    with patch.object(config, "DISABLED_STRATEGIES", {"vwap_reversion"}):
+        return replay(sessions, lambda s: data[s.date], strategies=[strategy])
 
 
 def minute(trade, field="exit_time"):
@@ -114,7 +118,8 @@ class ReplayTest(unittest.TestCase):
 
         def early(split_seed):
             data = {f"S{i}": walk(i, split_seed + i) for i in range(12)}
-            result = replay([S1], lambda s: data)
+            with patch.object(config, "DISABLED_STRATEGIES", {"vwap_reversion"}):
+                result = replay([S1], lambda s: data)
             rows = [(t["symbol"], minute(t, "entry_time"), t["entry_price"]) for t in result["trades"] + result["open_positions"]]
             exits = [(t["symbol"], minute(t), t["exit_price"]) for t in result["trades"]]
             return sorted(r for r in rows if r[1] < 200), sorted(r for r in exits if r[1] < 200)

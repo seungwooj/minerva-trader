@@ -53,6 +53,7 @@ def _replay_variant(args: tuple) -> dict:
     """설정마다 새 프로세스에서 돈다. 봇 모듈은 import 할 때 설정값을 복사해 가기 때문이다."""
     db_path, overrides, start, end = args
     import config
+    config.DISABLED_STRATEGIES = {"vwap_reversion"}  # 운영에서는 꺼진 장중 전략을 시험하는 도구다
     apply_overrides(config, overrides)
     from backtest.replay import Session, replay
     store = CandleStore(db_path)

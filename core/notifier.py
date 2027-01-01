@@ -10,7 +10,9 @@ import logging
 import threading
 import requests
 from collections import defaultdict
+from datetime import datetime
 from config import SLACK_WEBHOOK_URL, SLACK_CHANNEL, DASHBOARD_EXTERNAL_URL
+from strategies.daily import LABELS
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +164,17 @@ class Notifier:
         self._market_open_notified = True
         text = (
             f":chart_with_upwards_trend: *거래 시작* | ~{end_time}\n"
-            f"워밍업 30분 | {stock_count}종목 감시"
+            f"아침에 알린 매매 계획대로 매도 먼저, 그다음 매수"
         )
+        self._send_slack(text)
+
+    def notify_daily_plan(self, plan: dict):
+        when = datetime.fromisoformat(plan["market_open"]).astimezone().strftime("%m/%d %H:%M")
+        text = f":memo: *매매 계획* | {when} 개장 때 주문 ({plan['based_on']} 종가 기준, {'하락장' if plan['bear'] else '상승장'})"
+        for title, orders in (("매도", plan["sells"]), ("매수", plan["buys"])):
+            text += f"\n*{title}* {len(orders)}종목" + ("" if orders else " 없음")
+            for o in orders:
+                text += f"\n• `{o['symbol']}` {LABELS[o['strategy']]} — {o['reason']}"
         self._send_slack(text)
 
     def notify_market_closed(self, next_date: str = ""):
@@ -178,7 +189,7 @@ class Notifier:
                      position_count: int = 0, max_positions: int = 10,
                      daily_pnl: float = 0):
         if side == "BUY":
-            strat = strategies[0] if strategies else "N/A"
+            strat = LABELS.get(strategies[0], strategies[0]) if strategies else "N/A"
             cost = quantity * price if isinstance(quantity, (int, float)) else 0
             text = (
                 f":chart_with_upwards_trend: *BUY* `{symbol}` x{quantity} @ ${price:.2f}"

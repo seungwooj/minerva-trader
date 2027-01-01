@@ -172,6 +172,13 @@ class _Health:
         return lambda *args, **kwargs: None
 
 
+class _NoDailyPlan:
+    """1분봉 재생에는 일봉 계획이 없다. 운영 계획 파일도 건드리지 않는다."""
+
+    def execute(self, *_):
+        pass
+
+
 class _Connection(sqlite3.Connection):
     def close(self):
         """봇은 호출마다 연결을 닫는다. 메모리 DB 를 유지하려고 무시한다."""
@@ -258,6 +265,7 @@ def replay(sessions, load_bars, names: dict[str, str] | None = None, strategies:
             "strategies": strategies or [VWAPReversion(), VolumeMomentum(), orb, EMACrossover(), RSIMomentum()],
         })
         agent.state = AgentState.RUNNING
+        agent._daily = _NoDailyPlan()
 
         for session in sessions:
             client.load(session, load_bars(session))
