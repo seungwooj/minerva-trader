@@ -11,13 +11,12 @@ from __future__ import annotations
 import json
 import subprocess
 import logging
-from datetime import date as _date
 from enum import Enum
 from pathlib import Path
 
 from agents.base import BaseAgent
 from config import DASHBOARD_EXTERNAL_URL, CLAUDE_CLI_PATH
-from core.database import get_conn
+from core.database import get_conn, session_date, SESSION_DATE_SQL
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +71,7 @@ class ReviewAgent(BaseAgent):
         while self.is_running:
             events = self._pop_events("post_market")
             if events:
-                today = _date.today().isoformat()
+                today = session_date()
                 if today != self._last_review_date:
                     self._execute_review(today)
                     self._last_review_date = today
@@ -117,7 +116,7 @@ class ReviewAgent(BaseAgent):
         conn = get_conn()
         try:
             trades = conn.execute(
-                "SELECT * FROM trade_details WHERE trade_date = ?", (today,)
+                f"SELECT * FROM trade_details WHERE {SESSION_DATE_SQL} = ?", (today,)
             ).fetchall()
             strat_perf = conn.execute(
                 "SELECT * FROM strategy_performance WHERE trade_date = ?", (today,)

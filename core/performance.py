@@ -5,9 +5,8 @@
 from __future__ import annotations
 import json
 import logging
-from datetime import date, timedelta
 from collections import defaultdict
-from core.database import TradeDB
+from core.database import TradeDB, session_date
 from config import PERFORMANCE_LOOKBACK_DAYS
 
 logger = logging.getLogger(__name__)
@@ -20,7 +19,7 @@ class PerformanceTracker:
         self.db = db
 
     def calculate_daily_stats(self, d: str | None = None) -> dict:
-        d = d or date.today().isoformat()
+        d = d or session_date()
         summary = self.db.get_daily_summary(d)
         trades = summary.get("trades", [])
 

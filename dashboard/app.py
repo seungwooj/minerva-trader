@@ -1,6 +1,6 @@
 import logging
 from flask import Flask, render_template, jsonify, request
-from core.database import TradeDB, get_conn
+from core.database import TradeDB, get_conn, session_date, SESSION_DATE_SQL
 
 app = Flask(__name__)
 db = TradeDB()
@@ -51,10 +51,10 @@ def api_summary():
         return jsonify(db.get_daily_summary(date_param))
 
     if from_param:
-        to_date = to_param or __import__("datetime").date.today().isoformat()
+        to_date = to_param or session_date()
         conn = get_conn()
         rows = conn.execute(
-            "SELECT * FROM trade_details WHERE trade_date >= ? AND trade_date <= ?",
+            f"SELECT * FROM trade_details WHERE {SESSION_DATE_SQL} >= ? AND {SESSION_DATE_SQL} <= ?",
             (from_param, to_date),
         ).fetchall()
         conn.close()
@@ -84,7 +84,7 @@ def api_trade_dates():
     """List all dates that have trades."""
     conn = get_conn()
     rows = conn.execute(
-        "SELECT trade_date, COUNT(*) as count FROM trade_details GROUP BY trade_date ORDER BY trade_date DESC"
+        f"SELECT {SESSION_DATE_SQL} as trade_date, COUNT(*) as count FROM trade_details GROUP BY 1 ORDER BY 1 DESC"
     ).fetchall()
     conn.close()
     return jsonify([{"date": r["trade_date"], "count": r["count"]} for r in rows])
@@ -103,11 +103,11 @@ def api_trades():
     if date_param or from_param:
         conn = get_conn()
         if date_param:
-            query = "SELECT * FROM trade_details WHERE trade_date = ?"
+            query = f"SELECT * FROM trade_details WHERE {SESSION_DATE_SQL} = ?"
             params = [date_param]
         else:
-            to_date = to_param or date_param or __import__("datetime").date.today().isoformat()
-            query = "SELECT * FROM trade_details WHERE trade_date >= ? AND trade_date <= ?"
+            to_date = to_param or date_param or session_date()
+            query = f"SELECT * FROM trade_details WHERE {SESSION_DATE_SQL} >= ? AND {SESSION_DATE_SQL} <= ?"
             params = [from_param, to_date]
 
         if strategy:
