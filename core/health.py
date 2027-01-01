@@ -26,6 +26,7 @@ class HealthMonitor:
         self._consecutive_api_failures: int = 0
         self._alerted: set[str] = set()
         self._cycle_count: int = 0
+        self._idle_baseline: float = 0
 
     def record_cycle_ok(self):
         self._last_successful_cycle = time.monotonic()
@@ -49,13 +50,17 @@ class HealthMonitor:
         elif category == "api":
             self._consecutive_api_failures += 1
 
-    def check_health(self) -> dict:
+    def check_health(self, market_open: bool = True) -> dict:
         """매 사이클 호출. 이상 감지 시 Slack 알림 + 복구 액션 반환."""
         issues = []
         actions = []
 
-        idle_sec = time.monotonic() - self._last_successful_cycle
-        if idle_sec > 300:
+        # 거래 루프 정체는 장중에만 검사한다. 장 마감 중에는 기준 시각을 계속 옮겨
+        # 개장 직후에 직전 세션의 마지막 사이클이 정체로 잡히지 않게 한다.
+        if not market_open:
+            self._idle_baseline = time.monotonic()
+        idle_sec = time.monotonic() - max(self._last_successful_cycle, self._idle_baseline)
+        if market_open and idle_sec > 300:
             issues.append(f"마지막 정상 사이클 {int(idle_sec)}초 전")
 
         if self._consecutive_scan_failures >= 5:
