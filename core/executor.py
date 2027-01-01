@@ -35,17 +35,11 @@ class OrderExecutor:
         self.risk = risk
         self.notifier = notifier
         self._fractional_blocked = False
-        self._sell_cooldown: dict[str, float] = {}
-        self._daily_buy_count: dict[str, int] = {}
-        self._strategy_daily_count: dict[str, int] = {}
         self._last_daily_reset: str = ""
 
     def _reset_daily_counts_if_needed(self):
         today = datetime.now().strftime("%Y-%m-%d")
         if self._last_daily_reset != today:
-            self._daily_buy_count.clear()
-            self._strategy_daily_count.clear()
-            self._sell_cooldown.clear()
             self._fractional_blocked = False
             self._last_daily_reset = today
 
@@ -59,14 +53,16 @@ class OrderExecutor:
             return False
 
         import time
-        if symbol in self._sell_cooldown:
-            elapsed = time.time() - self._sell_cooldown[symbol]
+        last_sell = self.db.get_last_sell_time(symbol)
+        if last_sell is not None:
+            elapsed = time.time() - last_sell
             if elapsed < COOLDOWN_SAME_SYMBOL_SEC:
                 logger.info("Cooldown: %s sold %.0fs ago (need %ds)", symbol, elapsed, COOLDOWN_SAME_SYMBOL_SEC)
                 return False
 
-        if self._daily_buy_count.get(symbol, 0) >= MAX_TRADES_PER_SYMBOL_PER_DAY:
-            logger.info("Daily limit: %s already bought %d times today", symbol, self._daily_buy_count[symbol])
+        buy_count = self.db.count_session_buys(symbol)
+        if buy_count >= MAX_TRADES_PER_SYMBOL_PER_DAY:
+            logger.info("Daily limit: %s already bought %d times this session", symbol, buy_count)
             return False
 
         if strategy:
@@ -74,8 +70,9 @@ class OrderExecutor:
             if strategy_positions >= MAX_POSITIONS_PER_STRATEGY:
                 logger.info("Strategy limit: %s already has %d positions (max %d)", strategy, strategy_positions, MAX_POSITIONS_PER_STRATEGY)
                 return False
-            if self._strategy_daily_count.get(strategy, 0) >= MAX_TRADES_PER_STRATEGY_PER_DAY:
-                logger.info("Strategy daily limit: %s already %d trades today (max %d)", strategy, self._strategy_daily_count[strategy], MAX_TRADES_PER_STRATEGY_PER_DAY)
+            strategy_count = self.db.count_session_strategy_buys(strategy)
+            if strategy_count >= MAX_TRADES_PER_STRATEGY_PER_DAY:
+                logger.info("Strategy daily limit: %s already %d trades this session (max %d)", strategy, strategy_count, MAX_TRADES_PER_STRATEGY_PER_DAY)
                 return False
 
         amount_usd = self.risk.max_per_position_usd
@@ -103,9 +100,6 @@ class OrderExecutor:
             order_id = _order_id(result)
             self.db.record_entry(symbol, quantity, price, strategies, strategy=strategy, order_id=order_id)
             self._record_fill_async(order_id)
-            self._daily_buy_count[symbol] = self._daily_buy_count.get(symbol, 0) + 1
-            if strategy:
-                self._strategy_daily_count[strategy] = self._strategy_daily_count.get(strategy, 0) + 1
             pos_count = len(self.db.get_positions())
             from config import MAX_POSITIONS
             self.notifier.notify_trade(
@@ -124,7 +118,6 @@ class OrderExecutor:
             logger.warning("Fractional orders blocked — skipping sell for %s", symbol)
             return False
         try:
-            import time
             actual_qty = self._get_actual_quantity(symbol)
             if actual_qty is not None and actual_qty > 0:
                 quantity = actual_qty
@@ -132,7 +125,6 @@ class OrderExecutor:
             order_id = _order_id(result)
             self.db.record_exit(symbol, quantity, price, reason, order_id=order_id)
             self._record_fill_async(order_id)
-            self._sell_cooldown[symbol] = time.time()
             pos_count = len(self.db.get_positions())
             from config import MAX_POSITIONS
             self.notifier.notify_trade(

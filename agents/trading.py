@@ -501,6 +501,11 @@ class TradingAgent(BaseAgent):
         notifier = self.context["notifier"]
 
         positions = db.get_positions()
+        # 장중 재시작: 이번 개장 뒤에 산 포지션은 이월분이 아니다 (entry_time 은 로컬 시각)
+        if self._regular_market_start:
+            session_open = datetime.fromisoformat(self._regular_market_start)
+            positions = [p for p in positions
+                         if datetime.fromisoformat(p["entry_time"]).astimezone() < session_open]
         if not positions:
             return
 
