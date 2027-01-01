@@ -65,6 +65,7 @@ DISABLED_STRATEGIES = {"vwap_reversion"}  # 임시 비활성화 (손절 로직 �
 # Scanner
 SCAN_TOP_N = 100  # 거래대금 상위 N개
 MIN_PRICE_USD = 5.0  # $5 이상만
+EXCLUDED_BUY_SYMBOLS = frozenset({"SGOV", "BIL", "SHV"})  # 초단기 국채 ETF (매수 후보에서 제외)
 SCAN_INTERVAL_SEC = 30  # 30초마다 스캔
 
 MIN_CONSENSUS_SCORE = 0.3  # 독립 판단 모드에서 사용 (참고용)
