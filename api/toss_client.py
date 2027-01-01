@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 import logging
 import threading
+import uuid
 from collections import defaultdict
 import httpx
 from config import TOSS_API_BASE, TOSS_CLIENT_ID, TOSS_CLIENT_SECRET
@@ -175,6 +176,14 @@ class TossClient:
                     last_exc = TossAPIError("token-expired", "401", status=401)
                     continue
 
+                # 같은 clientOrderId 의 앞선 요청이 아직 처리 중 — 같은 본문으로 다시 조회
+                if resp.status_code == 409 and "request-in-progress" in resp.text:
+                    delay = _RETRY_BASE_DELAY * (2 ** (attempt - 1))
+                    logger.warning("Request in progress (409) on %s, retry in %.1fs (attempt %d/%d)", path, delay, attempt, _MAX_RETRIES)
+                    time.sleep(delay)
+                    last_exc = TossAPIError("request-in-progress", resp.text, status=409)
+                    continue
+
                 if resp.status_code >= 500:
                     delay = _RETRY_BASE_DELAY * (2 ** (attempt - 1))
                     logger.warning("Server error %d on %s, retry in %.1fs (attempt %d/%d)", resp.status_code, path, delay, attempt, _MAX_RETRIES)
@@ -289,7 +298,11 @@ class TossClient:
         return body["result"]
 
     def get_holding_items(self) -> list:
-        return self.get_holdings().get("items", [])
+        holdings = self.get_holdings()
+        items = holdings.get("items") if isinstance(holdings, dict) else None
+        if not isinstance(items, list):
+            raise TossAPIError("invalid_holdings_response", "holdings response has no items list")
+        return items
 
     def get_buying_power(self) -> dict:
         body = self._request("GET", "/api/v1/buying-power", need_account=True, params={"currency": "USD"})
@@ -311,6 +324,8 @@ class TossClient:
         order_amount: float | None = None,
     ) -> dict:
         body_data = {
+            # 멱등성 키: 주문당 1회 생성하고 재시도에 같은 값을 보낸다
+            "clientOrderId": uuid.uuid4().hex,
             "market": "us",
             "symbol": symbol,
             "side": side.upper(),

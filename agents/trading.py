@@ -368,11 +368,10 @@ class TradingAgent(BaseAgent):
             hold_secs = (now - entry_time).total_seconds()
             min_hold = STRATEGY_HOLD_SEC.get(strategy, MIN_HOLD_SEC)
 
-            try:
-                price_data = client.get_price(symbol)
-                current_price = float(price_data.get("lastPrice", 0))
-            except Exception as e:
-                health.record_error("api", f"get_price {symbol}: {e}")
+            current_price = self._fetch_price(symbol)
+            if current_price <= 0:
+                health.record_error("api", f"get_price {symbol}: no price")
+                notifier.notify_error(f"{symbol} 시세 없음 — 손절·익절 판정 보류, 보유 유지", batch=False)
                 continue
 
             pnl_pct = (current_price - entry_price) / entry_price
@@ -440,28 +439,56 @@ class TradingAgent(BaseAgent):
                     )
                     self.emit("trade_executed", {"symbol": symbol, "action": "SELL", "reason": "strategy_sell", "pnl_pct": pnl_pct})
 
+    def _fetch_price(self, symbol: str) -> float:
+        """현재가 조회. 실패하거나 0 이하면 한 번 더 조회하고, 그래도 없으면 0.0."""
+        client = self.context["client"]
+        for attempt in (1, 2):
+            try:
+                price = float(client.get_price(symbol).get("lastPrice", 0))
+                if price > 0:
+                    return price
+                logger.warning("[trading] Invalid price for %s: %s (attempt %d/2)", symbol, price, attempt)
+            except Exception as e:
+                logger.warning("[trading] Price fetch failed for %s (attempt %d/2): %s", symbol, attempt, e)
+        return 0.0
+
     def _reconcile_positions(self):
         """장 시작 시 DB ↔ 실제 보유종목 대조. 불일치 자동 보정."""
         db = self.context["db"]
         client = self.context["client"]
         notifier = self.context["notifier"]
 
-        try:
-            holdings = client.get_holding_items()
-        except Exception as e:
-            logger.error("[trading] Reconciliation failed — cannot fetch holdings: %s", e)
-            return
+        # DB에 포지션이 있는데 보유 목록이 비면 한 번 더 조회한다.
+        for attempt in (1, 2):
+            try:
+                holdings = client.get_holding_items()
+            except Exception as e:
+                logger.error("[trading] Reconciliation failed — cannot fetch holdings: %s", e)
+                return
 
-        actual = {}
-        for h in holdings:
-            sym = h.get("symbol", h.get("stockCode", ""))
-            qty = float(h.get("quantity", h.get("holdingQuantity", 0)))
-            if sym and qty > 0:
-                actual[sym] = qty
+            actual = {}
+            for h in holdings:
+                sym = h.get("symbol", h.get("stockCode", ""))
+                qty = float(h.get("quantity", h.get("holdingQuantity", 0)))
+                if sym and qty > 0:
+                    actual[sym] = qty
 
-        db_positions = db.get_positions()
+            db_positions = db.get_positions()
+            if actual or not db_positions:
+                break
+            logger.warning("[trading] Reconcile: holdings empty but DB has %d positions (attempt %d/2)",
+                           len(db_positions), attempt)
+
         db_symbols = {p["symbol"]: p for p in db_positions}
         changes = []
+
+        if db_symbols and not actual:
+            logger.error("[trading] Reconcile: holdings still empty — keeping DB positions")
+            notifier.notify_critical(
+                f"DB 대조 보류: 보유 목록이 비어 있음 — DB 포지션 {len(db_symbols)}개를 삭제하지 않음"
+                f" ({', '.join(db_symbols)}). 실제 보유 확인 필요"
+            )
+            return
 
         for sym in list(db_symbols.keys()):
             if sym not in actual:
@@ -561,23 +588,21 @@ class TradingAgent(BaseAgent):
 
             for pos in day_positions:
                 symbol = pos["symbol"]
-                try:
-                    price_data = client.get_price(symbol)
-                    current_price = float(price_data.get("lastPrice", 0))
-                    entry_price = float(pos["avg_entry_price"])
-                    pnl_pct = (current_price - entry_price) / entry_price if entry_price else 0
-                    pos["_current_price"] = current_price
-                    pos["_pnl_pct"] = pnl_pct
-                except Exception as e:
-                    logger.error("[trading] Price fetch failed for %s: %s", symbol, e)
-                    pos["_current_price"] = 0
-                    pos["_pnl_pct"] = -999
+                current_price = self._fetch_price(symbol)
+                pos["_current_price"] = current_price
 
                 if not OVERNIGHT_HOLD_ENABLED:
                     sell_targets.append(pos)
                     continue
 
-                pnl_pct = pos["_pnl_pct"]
+                if current_price <= 0:
+                    overnight_held.append(pos)
+                    logger.error("[trading] Overnight HOLD %s: no price — not selling", symbol)
+                    notifier.notify_error(f"마감 전 {symbol} 시세 없음 — 매도하지 않고 보유, 확인 필요", batch=False)
+                    continue
+
+                entry_price = float(pos["avg_entry_price"])
+                pnl_pct = (current_price - entry_price) / entry_price if entry_price else 0
 
                 if pnl_pct <= OVERNIGHT_SELL_LOSS_PCT:
                     sell_targets.append(pos)
