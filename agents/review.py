@@ -188,6 +188,7 @@ class ReviewAgent(BaseAgent):
         wins = sum(1 for t in trades if (t["pnl_pct"] or 0) > 0)
         losses = sum(1 for t in trades if (t["pnl_pct"] or 0) < 0)
         net_pnl = sum(t["pnl"] or 0 for t in trades)
+        even = total - wins - losses
         win_rate = (wins / total * 100) if total else 0
 
         return {
@@ -196,6 +197,7 @@ class ReviewAgent(BaseAgent):
             "total": total,
             "wins": wins,
             "losses": losses,
+            "even": even,
             "net_pnl": net_pnl,
             "win_rate": win_rate,
             "strat_perf": [dict(sp) for sp in strat_perf],
@@ -293,7 +295,7 @@ class ReviewAgent(BaseAgent):
         md = f"# Daily Review — {today}\n\n"
         md += "## 핵심 지표\n"
         md += f"- 순 P&L: **${data['net_pnl']:.2f}**\n"
-        md += f"- 승률: {data['win_rate']:.0f}% ({data['wins']}승 {data['losses']}패)\n"
+        md += f"- 승률: {data['win_rate']:.0f}% ({data['wins']}승 {data['losses']}패 {data['even']}무)\n"
         md += f"- 총 거래: {data['total']}건\n"
         md += f"- 미청산: {len(data['positions'])}개\n\n"
 

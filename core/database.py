@@ -302,16 +302,17 @@ class TradeDB:
         rows = conn.execute(f"SELECT * FROM trade_details WHERE {SESSION_DATE_SQL} = ?", (d,)).fetchall()
         conn.close()
         if not rows:
-            return {"trade_date": d, "total": 0, "wins": 0, "losses": 0, "net_pnl": 0, "net_pnl_pct": 0}
+            return {"trade_date": d, "total": 0, "wins": 0, "losses": 0, "even": 0, "net_pnl": 0, "net_pnl_pct": 0}
         trades = [dict(r) for r in rows]
         wins = [t for t in trades if t["pnl"] > 0]
-        losses = [t for t in trades if t["pnl"] <= 0]
+        losses = [t for t in trades if t["pnl"] < 0]
         net_pnl = sum(t["pnl"] for t in trades)
         return {
             "trade_date": d,
             "total": len(trades),
             "wins": len(wins),
             "losses": len(losses),
+            "even": len(trades) - len(wins) - len(losses),
             "win_rate": len(wins) / len(trades) if trades else 0,
             "net_pnl": net_pnl,
             "net_pnl_pct": sum(t["pnl_pct"] for t in trades) / len(trades) if trades else 0,
