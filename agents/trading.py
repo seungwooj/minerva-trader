@@ -26,7 +26,6 @@ class TradingAgent(BaseAgent):
         self._scan_count = 0
         self._first_scan_notified = False
         self._last_heartbeat = 0.0
-        self._orb_set = False
         self._regular_market_start = ""
         self._regular_market_end = None
         self._closing_sold = False
@@ -172,7 +171,6 @@ class TradingAgent(BaseAgent):
                         self._update_status(market_open=False)
                         logger.info("[trading] Market closed, entering post-market")
                         self._post_market()
-                        self._orb_set = False
                         orb = self.context.get("orb")
                         if orb:
                             orb.clear_ranges()
@@ -290,8 +288,8 @@ class TradingAgent(BaseAgent):
 
                 current_price = float(candles[-1]["close"])
 
-                if not self._orb_set and orb:
-                    orb.calc_opening_range(symbol, candles)
+                if orb and reg_start:
+                    orb.ensure_opening_range(symbol, client, reg_start)
 
                 signals = [s.evaluate(symbol, candles, current_price) for s in strategies if s.name not in DISABLED_STRATEGIES]
                 result = aggregator.aggregate(signals)
@@ -313,10 +311,6 @@ class TradingAgent(BaseAgent):
             except Exception as e:
                 logger.warning("[trading] Error processing %s: %s", symbol, e)
                 health.record_error("scan", f"{symbol}: {e}")
-
-        if not self._orb_set and watchlist:
-            self._orb_set = True
-            logger.info("[trading] Opening ranges set for %d symbols", len(watchlist[:20]))
 
     # ── position management ───────────────────────────────
 
