@@ -1,5 +1,7 @@
 import logging
+import re
 import threading
+from datetime import datetime
 from flask import Flask, render_template, jsonify, request
 from core import impl_engine
 from core.database import TradeDB, get_conn, session_date, SESSION_DATE_SQL
@@ -459,6 +461,53 @@ def api_proxy_calendar():
     if not client:
         return jsonify({"error": "Bot not running"}), 503
     return jsonify(client.get_us_market_calendar())
+
+
+# ── 백테스트용 과거 시세 ───────────────────────────────────
+# 토스 토큰은 클라이언트당 하나라 다른 프로세스가 직접 조회할 수 없다. 봇의 클라이언트를 거친다.
+# 거래 스레드와 호출 한도를 나눠 쓰므로 장중에는 거절한다.
+
+_SYMBOL_RE = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,11}")
+
+
+def _history_client():
+    """(client, None) 또는 (None, 오류 응답)."""
+    from core.registry import get_client, get_status
+    client = get_client()
+    if not client:
+        return None, (jsonify({"error": "Bot not running"}), 503)
+    if (get_status() or {}).get("market_open"):
+        return None, (jsonify({"error": "장중에는 과거 시세를 조회할 수 없습니다"}), 409)
+    return client, None
+
+
+@app.route("/api/proxy/candles")
+@_safe
+def api_proxy_candles():
+    client, error = _history_client()
+    if error:
+        return error
+    symbol = request.args.get("symbol", "").upper()
+    before = request.args.get("before")
+    count = request.args.get("count", default=200, type=int)
+    if not _SYMBOL_RE.fullmatch(symbol) or not 1 <= count <= 200:
+        return jsonify({"error": "symbol 또는 count(1~200)가 잘못됐습니다"}), 400
+    if before:
+        try:
+            if datetime.fromisoformat(before).tzinfo is None:
+                raise ValueError
+        except ValueError:
+            return jsonify({"error": "before 는 시간대가 있는 ISO 8601 이어야 합니다"}), 400
+    return jsonify(client.get_candles(symbol, interval="1m", count=count, before=before))
+
+
+@app.route("/api/proxy/rankings")
+@_safe
+def api_proxy_rankings():
+    client, error = _history_client()
+    if error:
+        return error
+    return jsonify(client.get_rankings(rank_type="MARKET_TRADING_AMOUNT"))
 
 
 def run_dashboard(host="0.0.0.0", port=8080):
