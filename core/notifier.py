@@ -207,7 +207,7 @@ class Notifier:
     def notify_closing_warning(self, position_count: int, minutes_left: int):
         text = (
             f":clock3: *마감 전 점검* | 보유 {position_count}종목 (장 마감까지 {minutes_left}분)"
-            f" → 손절·익절·거래량 조건에 해당하는 종목만 매도"
+            f" → 손절·익절 조건에 해당하는 종목만 매도"
         )
         self._send_slack(text)
 
