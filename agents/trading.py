@@ -404,7 +404,8 @@ class TradingAgent(BaseAgent):
                         health.record_error("stop_loss_fail", f"{symbol}: {pnl_pct*100:.2f}%")
                 self.emit("stop_loss_triggered", {"symbol": symbol, "pnl_pct": pnl_pct})
                 pos_count = len(db.get_positions())
-                notifier.notify_stop_loss(symbol, entry_price, current_price, pnl_pct, pos_count)
+                if sold:  # 실패 시에는 위의 "손절 실패" 알림만 나간다
+                    notifier.notify_stop_loss(symbol, entry_price, current_price, pnl_pct, pos_count)
                 continue
 
             # 최소 보유시간은 손절에는 적용하지 않는다
@@ -569,8 +570,8 @@ class TradingAgent(BaseAgent):
                 if pnl_pct <= STOP_LOSS_PCT:
                     logger.info("[trading] Overnight %s gap-down %.2f%% <= %.1f%% — selling",
                                 symbol, pnl_pct * 100, STOP_LOSS_PCT * 100)
-                    executor.execute_sell(symbol, quantity, current_price, f"overnight_stoploss ({pnl_pct*100:.2f}%)")
-                    sold_symbols.append(symbol)
+                    if executor.execute_sell(symbol, quantity, current_price, f"overnight_stoploss ({pnl_pct*100:.2f}%)"):
+                        sold_symbols.append(symbol)
                 else:
                     logger.info("[trading] Overnight %s pnl %.2f%% — keeping", symbol, pnl_pct * 100)
             except Exception as e:
