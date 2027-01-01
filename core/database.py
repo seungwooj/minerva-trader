@@ -15,6 +15,8 @@ from config import DB_PATH
 # 거래는 달력 날짜가 아니라 세션 날짜(장이 끝나는 KST 날짜, 21시에 전환)로 묶는다.
 _SESSION_SHIFT_HOURS = 3
 SESSION_DATE_SQL = f"date(exit_time, '+{_SESSION_SHIFT_HOURS} hours')"
+# trades.created_at 은 UTC, entry_time/exit_time 은 로컬 시각이다.
+_CREATED_SESSION_DATE_SQL = f"date(created_at, 'localtime', '+{_SESSION_SHIFT_HOURS} hours')"
 
 
 def session_date(now: datetime | None = None) -> str:
@@ -229,6 +231,35 @@ class TradeDB:
         conn.execute("UPDATE positions SET quantity = ? WHERE symbol = ?", (quantity, symbol))
         conn.commit()
         conn.close()
+
+    def count_session_buys(self, symbol: str) -> int:
+        conn = get_conn()
+        count = conn.execute(
+            f"SELECT COUNT(*) FROM trades WHERE side = 'BUY' AND symbol = ? AND {_CREATED_SESSION_DATE_SQL} = ?",
+            (symbol, session_date()),
+        ).fetchone()[0]
+        conn.close()
+        return count
+
+    def count_session_strategy_buys(self, strategy: str) -> int:
+        """전략은 strategy_signals 의 첫 항목(진입 전략)으로 센다."""
+        conn = get_conn()
+        count = conn.execute(
+            f"SELECT COUNT(*) FROM trades WHERE side = 'BUY' AND json_extract(strategy_signals, '$[0]') = ? AND {_CREATED_SESSION_DATE_SQL} = ?",
+            (strategy, session_date()),
+        ).fetchone()[0]
+        conn.close()
+        return count
+
+    def get_last_sell_time(self, symbol: str) -> float | None:
+        """마지막 매도 시각(epoch 초). 매도 이력이 없으면 None."""
+        conn = get_conn()
+        row = conn.execute(
+            "SELECT CAST(strftime('%s', MAX(created_at)) AS INTEGER) FROM trades WHERE side = 'SELL' AND symbol = ?",
+            (symbol,),
+        ).fetchone()
+        conn.close()
+        return row[0]
 
     def get_today_trades(self) -> list[dict]:
         conn = get_conn()
