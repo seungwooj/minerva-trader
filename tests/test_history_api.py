@@ -39,6 +39,11 @@ class HistoryApiTest(unittest.TestCase):
         self.assertEqual(self.client.calls, [("BRK.B", "1m", 150, "2026-12-31T06:00:00+09:00")])
         self.assertEqual(self.http.get("/api/proxy/rankings").get_json(), [{"symbol": "AAA"}])
 
+    def test_daily_interval(self):
+        self.assertEqual(self.http.get("/api/proxy/candles?symbol=AAA&interval=1d").status_code, 200)
+        self.assertEqual(self.client.calls, [("AAA", "1d", 200, None)])
+        self.assertEqual(self.http.get("/api/proxy/candles?symbol=AAA&interval=5m").status_code, 400)
+
     def test_stocks(self):
         r = self.http.get("/api/proxy/stocks?symbols=aaa,brk.b")
         self.assertEqual(r.get_json(), [{"symbol": "AAA"}, {"symbol": "BRK.B"}])
