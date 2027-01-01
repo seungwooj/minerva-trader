@@ -156,7 +156,8 @@ class MinervaTrader:
 
     def start(self):
         _status["started_at"] = datetime.now().isoformat()
-        _status["active_strategies"] = [s.name for s in self.strategies]
+        from config import DAILY_STRATEGY_SLOTS, DISABLED_STRATEGIES
+        _status["active_strategies"] = [*DAILY_STRATEGY_SLOTS, *(s.name for s in self.strategies if s.name not in DISABLED_STRATEGIES)]
 
         self._stop_event = False
 

@@ -5,6 +5,11 @@ const STRATEGY_COLORS = {
     orb_breakout: "#eab308",
     ema_crossover: "#a855f7",
     rsi_momentum: "#ec4899",
+    daily_breakout: "#f97316",
+    daily_pullback: "#14b8a6",
+    daily_bear_pullback: "#0ea5e9",
+    daily_defensive: "#facc15",
+    daily_inverse: "#ef4444",
 };
 
 // ===== Tab navigation =====
@@ -255,6 +260,11 @@ const STRATEGY_DESC = {
     orb_breakout: { label: "ORB Breakout", desc: "Opening range breakout strategy.", tags: ["Trend", "Open"] },
     ema_crossover: { label: "EMA Crossover", desc: "9/21 EMA crossover trend strategy.", tags: ["Trend", "Medium-term"] },
     rsi_momentum: { label: "RSI Momentum", desc: "RSI oversold bounce momentum strategy.", tags: ["Momentum", "Dip-buy"] },
+    daily_breakout: { label: "신고가 돌파", desc: "상승장에서 55일 신고가를 넘은 주식. 20일 최저가를 깨면 매도.", tags: ["일봉", "상승장"] },
+    daily_pullback: { label: "눌림목", desc: "상승장에서 200일 평균 위 주식이 급락하면 매수. 5일 평균 회복 또는 10거래일에 매도.", tags: ["일봉", "상승장"] },
+    daily_bear_pullback: { label: "하락장 눌림목", desc: "하락장에서 200일 평균 위에서 버티는 주식·ETF의 급락을 매수.", tags: ["일봉", "하락장"] },
+    daily_defensive: { label: "방어 자산 돌파", desc: "금·은·채권 ETF의 55일 신고가 돌파.", tags: ["일봉", "방어"] },
+    daily_inverse: { label: "인버스 반등", desc: "하락 추세 지수가 3일 연속 오르면 -1배 인버스 매수. -3% 또는 10거래일에 매도.", tags: ["일봉", "하락장"] },
 };
 
 async function updateStrategyPerf() {

@@ -1,6 +1,6 @@
 # Minerva Trader
 
-US stock automated day trading system using Toss Securities Open API.
+US stock automated trading system using Toss Securities Open API.
 
 Multi-agent architecture with real-time monitoring, Slack notifications, AI-powered daily review, and a web dashboard.
 
@@ -31,58 +31,40 @@ MonitorAgent ──► health_alert ──► SlackAgent
 
 ## Trading Strategies
 
-| Strategy | Type | Take Profit | Description |
-|----------|------|-------------|-------------|
-| VWAP Reversion (disabled) | Day trade | 2% fixed | Mean reversion when price deviates from VWAP |
-| RSI Momentum | Day trade | 2% fixed | RSI-based overbought/oversold signals |
-| ORB Breakout | Day trade | Trailing stop | Opening range breakout in first N minutes |
-| Volume Momentum | Day trade | Trailing stop | Volume spike detection with price momentum |
-| EMA Crossover | Day trade | Trailing stop | Exponential moving average crossover signals |
+Decisions are made once a day on completed daily bars and executed at the next market open.
+The market counts as **bearish** when SPY closes below its 200-day average.
 
-- **Independent judgment**: any single BUY signal triggers entry
-- **Strategy-bound exit**: only the entry strategy can trigger a SELL for that position
-- Stop loss: **-1%** per position (no exceptions)
-- Trailing stop: activates at +2% (based on the peak), sells at -1.5% from the peak
-- Strategy SELL signals execute only when profit is +2% or more
-- Indicators use completed 1-minute bars only
+| Strategy | Buy | Sell | Slots |
+|----------|-----|------|-------|
+| Breakout | Bull market, above 200-day average, new 55-day high (stocks) | Close below 20-day low | 3 |
+| Pullback | Bull market, above 200-day average, RSI(2) < 5 (stocks) | Close above 5-day average, or 10 sessions | 3 |
+| Bear-market pullback | Bear market, above 200-day average, RSI(2) < 5 (stocks + ETFs) | Same as pullback | 3 |
+| Defensive breakout | GLD, SLV, TLT, IEF above 200-day average at a new 55-day high | Close below 20-day low | 2 |
+| Inverse rebound | Index below 200-day average after 3 up days: buy its -1x ETF (SH, PSQ, RWM, DOG) | -3% on close, or 10 sessions | 2 |
+
+The five intraday strategies (VWAP, RSI, ORB, Volume, EMA) no longer open positions. Positions they already hold are closed by their original rules.
 
 ## Trading Rules
 
 | Parameter | Value |
 |-----------|-------|
-| Market | US equities (NASDAQ + NYSE) |
-| Stock screening | Top 100 by trading amount, evaluate top 20 |
-| Scan interval | 30 seconds |
+| Market | US equities (NASDAQ + NYSE), regular hours only |
+| Universe | Top 100 by trading amount, leveraged ETFs excluded |
 | Position size | 10% of capital per position |
 | Max positions | 10 simultaneous |
-| Max per strategy | 2 positions |
-| Min hold time | 3-15 minutes, per strategy (stop loss is exempt) |
-| Cooldown | 10 min same symbol after sell |
-| Max buys per symbol | 2 per day |
-| Max trades per strategy | 15 per day |
-| Warmup | 30 min after market open (scan only) |
-| Closing check | 70 min before market close: sell at <= -1% or >= +2%, hold the rest overnight |
-| Next open | Sell overnight positions at <= -1% |
-| Trading hours | US regular hours only (KST 23:30~06:00 winter) |
+| Priority | Larger 5-day average dollar volume first |
+| Order time | At the open: sells first, then buys. Unfilled buys are dropped after 30 minutes |
+| Cash | No buy when the balance is short |
 
 ## Trading Loop
 
 ```
-23:00 KST  Calendar API (1 call) → determine open/close times
-           Sleep until market open (no API polling)
+06:00 KST  Market close → daily stats, P&L report, AI review
+           Build the plan from completed daily bars → data/daily_plan.json + Slack
+           Sleep until market open
 
-23:30      Market open → start trading loop
-           Every 30s:
-             1. Scan top 100 stocks by trading amount
-             2. Evaluate top 20 with all strategies
-             3. Execute BUY on any signal (single strategy sufficient)
-             4. Check positions: stop loss / take profit / trailing stop / strategy sell
-             5. Health check every 10 cycles
-
-04:50      70 min before close → sell at <= -1% or >= +2%, hold the rest overnight
-06:00      Market close → post-market phase
-             - Daily stats + P&L report
-             - AI review (Claude CLI) → Slack notification
+23:30      Market open → execute the plan (sells, then buys)
+           Every 30s: retry unfilled orders, update P&L, manage leftover intraday positions
 ```
 
 ## Multi-Agent System

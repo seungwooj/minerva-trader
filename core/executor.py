@@ -14,7 +14,7 @@ from core.database import TradeDB
 from core.performance import PerformanceTracker
 from core.risk_manager import RiskManager
 from core.notifier import Notifier
-from config import COOLDOWN_SAME_SYMBOL_SEC, MAX_TRADES_PER_SYMBOL_PER_DAY, MAX_POSITIONS_PER_STRATEGY, MAX_TRADES_PER_STRATEGY_PER_DAY
+from config import DAILY_STRATEGY_SLOTS, COOLDOWN_SAME_SYMBOL_SEC, MAX_TRADES_PER_SYMBOL_PER_DAY, MAX_POSITIONS_PER_STRATEGY, MAX_TRADES_PER_STRATEGY_PER_DAY
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +91,9 @@ class OrderExecutor:
 
         if strategy:
             strategy_positions = sum(1 for p in positions if p.get("strategy") == strategy)
-            if strategy_positions >= MAX_POSITIONS_PER_STRATEGY:
-                logger.info("Strategy limit: %s already has %d positions (max %d)", strategy, strategy_positions, MAX_POSITIONS_PER_STRATEGY)
+            limit = DAILY_STRATEGY_SLOTS.get(strategy, MAX_POSITIONS_PER_STRATEGY)
+            if strategy_positions >= limit:
+                logger.info("Strategy limit: %s already has %d positions (max %d)", strategy, strategy_positions, limit)
                 return False
             strategy_count = self.db.count_session_strategy_buys(strategy)
             if strategy_count >= MAX_TRADES_PER_STRATEGY_PER_DAY:
