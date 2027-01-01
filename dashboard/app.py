@@ -274,6 +274,12 @@ def api_review_actions(date):
     return jsonify(actions)
 
 
+@app.route("/api/review-actions/<date>/submission")
+@_safe
+def api_review_submission(date):
+    return jsonify({"submitted_at": db.get_review_submitted_at(date)})
+
+
 @app.route("/api/review-actions/<int:action_id>/approve", methods=["POST"])
 @_safe
 def api_approve_review_action(action_id):
@@ -409,6 +415,10 @@ def api_submit_review_decisions(date):
         except Exception as e:
             logger.exception("implementation engine failed for %s", date)
             engine_error = f"{type(e).__name__}: {e}"
+
+    # 구현 요청 처리에 실패하면 다시 보낼 수 있게 전송 기록을 남기지 않는다
+    if not engine_error:
+        db.mark_review_submitted(date)
 
     return jsonify({
         "result": "submitted",

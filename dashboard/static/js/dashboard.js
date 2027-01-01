@@ -454,7 +454,6 @@ async function loadActionStates(date) {
         const res = await fetch(`/api/review-actions/${date}`);
         const actions = await res.json();
         let hasDecided = false;
-        let allPending = true;
         for (const a of actions) {
             const num = a.action_key.replace("rec_", "");
             const item = document.querySelector(`.rec-item[data-num="${num}"]`);
@@ -463,21 +462,19 @@ async function loadActionStates(date) {
                 item.style.opacity = "0.5";
                 item.querySelector(".rec-actions").innerHTML = '<span class="sol-badge resolved">승인됨</span>';
                 hasDecided = true;
-                allPending = false;
             } else if (a.status === "rejected") {
                 item.querySelector(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';
                 hasDecided = true;
-                allPending = false;
             }
         }
         const submitBtn = document.getElementById("submit-btn");
         const resetBtn = document.getElementById("reset-btn");
         // 결정한 항목이 하나라도 있으면 고칠 수 있어야 한다.
         if (resetBtn && hasDecided) resetBtn.style.display = "inline-block";
-        if (submitBtn && hasDecided && !allPending && actions.every(a => a.status !== "pending")) {
-            submitBtn.disabled = true;
-            submitBtn.style.opacity = "0.4";
-            submitBtn.style.cursor = "default";
+        const sent = await (await fetch(`/api/review-actions/${date}/submission`)).json();
+        if (submitBtn && sent.submitted_at) {
+            setSubmitEnabled(submitBtn, false);
+            if (resetBtn) resetBtn.style.display = "inline-block";
         }
     } catch (err) {}
 }
@@ -498,6 +495,8 @@ async function approveRec(e, date, num) {
     const action = actions.find(a => a.action_key === `rec_${num}`);
     if (action) {
         await fetch(`/api/review-actions/${action.id}/approve`, { method: "POST" });
+        const submitBtn = document.getElementById("submit-btn");
+        if (submitBtn) setSubmitEnabled(submitBtn, true); // 새 결정은 다시 전송해야 한다
     }
     const btn = e.target;
     btn.closest(".rec-item").style.opacity = "0.5";
@@ -509,6 +508,8 @@ async function rejectRec(e, date, num) {
     const action = actions.find(a => a.action_key === `rec_${num}`);
     if (action) {
         await fetch(`/api/review-actions/${action.id}/reject`, { method: "POST" });
+        const submitBtn = document.getElementById("submit-btn");
+        if (submitBtn) setSubmitEnabled(submitBtn, true); // 새 결정은 다시 전송해야 한다
     }
     const btn = e.target;
     btn.closest(".rec-actions").innerHTML = '<span class="sol-badge rejected">거부됨</span>';

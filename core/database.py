@@ -129,6 +129,11 @@ def init_db():
             resolved_at TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS review_submissions (
+            review_date TEXT PRIMARY KEY,
+            submitted_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS review_actions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             review_date TEXT NOT NULL,
@@ -559,8 +564,28 @@ class TradeDB:
             "UPDATE review_actions SET status = ?, resolved_at = ? WHERE id = ?",
             (status, datetime.now().isoformat(), action_id),
         )
+        # 전송한 뒤에 결정이 바뀌면 다시 보내야 한다
+        conn.execute(
+            "DELETE FROM review_submissions WHERE review_date = (SELECT review_date FROM review_actions WHERE id = ?)",
+            (action_id,),
+        )
         conn.commit()
         conn.close()
+
+    def mark_review_submitted(self, review_date: str):
+        conn = get_conn()
+        conn.execute(
+            "INSERT OR REPLACE INTO review_submissions (review_date, submitted_at) VALUES (?, ?)",
+            (review_date, datetime.now().isoformat()),
+        )
+        conn.commit()
+        conn.close()
+
+    def get_review_submitted_at(self, review_date: str) -> str | None:
+        conn = get_conn()
+        row = conn.execute("SELECT submitted_at FROM review_submissions WHERE review_date = ?", (review_date,)).fetchone()
+        conn.close()
+        return row["submitted_at"] if row else None
 
     def update_implementation_status(self, action_id: int, status: str, pr_number: int | None = None, branch_name: str | None = None, note: str | None = None, commit_sha: str | None = None):
         """status: none, queued, implementing, pr_created, partial, merged, reverted, skipped.
