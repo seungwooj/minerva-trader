@@ -266,12 +266,12 @@ async function updateStrategyPerf() {
         if (!grouped[row.strategy]) grouped[row.strategy] = { wins: 0, losses: 0, pnl: 0, count: 0 };
         grouped[row.strategy].wins += row.wins;
         grouped[row.strategy].losses += row.losses;
-        const trades = row.wins + row.losses;
+        const trades = row.trades_taken ?? row.wins + row.losses; // 손익 0원 거래 포함
         grouped[row.strategy].pnl += row.avg_pnl_pct * trades;
         grouped[row.strategy].count += trades;
     }
     for (const [name, s] of Object.entries(grouped)) {
-        const total = s.wins + s.losses;
+        const total = s.count;
         const wr = total > 0 ? (s.wins / total * 100).toFixed(1) : "0.0";
         const avgPnl = s.count > 0 ? (s.pnl / s.count * 100).toFixed(2) : "0.00";
         const pnlClass = parseFloat(avgPnl) >= 0 ? "positive" : "negative";
@@ -325,7 +325,7 @@ function splitSections(md) {
 function extractKPI(md) {
     const pnl = md.match(/순 P&L.*?\*\*(.+?)\*\*/);
     const trades = md.match(/총 거래.*?(\d+)건/);
-    const wl = md.match(/(\d+)승\s+(\d+)패/);
+    const wl = md.match(/(\d+)승\s+(\d+)패(?:\s+(\d+)무)?/);
     const overnight = md.match(/(\d+)건 오버나잇/);
     const commission = md.match(/수수료.*?\*\*\$?([\d.]+)/);
     return {
@@ -333,6 +333,7 @@ function extractKPI(md) {
         trades: trades ? trades[1] : "0",
         wins: wl ? wl[1] : "0",
         losses: wl ? wl[2] : "0",
+        even: wl && wl[3] ? wl[3] : "0",
         overnight: overnight ? overnight[1] : "0",
         commission: commission ? "$" + commission[1] : "N/A",
     };
@@ -386,9 +387,11 @@ function extractRecommendations(text) {
 
 function renderKPI(kpi) {
     const pnlClass = kpi.pnl.includes("-") ? "negative" : "positive";
-    const wr = kpi.wins !== "0" || kpi.losses !== "0" ? (parseInt(kpi.wins) / (parseInt(kpi.wins) + parseInt(kpi.losses)) * 100).toFixed(0) + "%" : "0%";
+    const decided = parseInt(kpi.wins) + parseInt(kpi.losses) + parseInt(kpi.even);
+    const wr = decided > 0 ? (parseInt(kpi.wins) / decided * 100).toFixed(0) + "%" : "0%";
+    const even = kpi.even !== "0" ? ` / ${kpi.even}E` : "";
     return `<div class="kpi-card"><div class="kpi-label">순 P&L</div><div class="kpi-value ${pnlClass}">${kpi.pnl}</div></div>
-        <div class="kpi-card"><div class="kpi-label">승률</div><div class="kpi-value">${wr}</div><div class="kpi-sub">${kpi.wins}W / ${kpi.losses}L</div></div>
+        <div class="kpi-card"><div class="kpi-label">승률</div><div class="kpi-value">${wr}</div><div class="kpi-sub">${kpi.wins}W / ${kpi.losses}L${even}</div></div>
         <div class="kpi-card"><div class="kpi-label">거래</div><div class="kpi-value">${kpi.trades}</div><div class="kpi-sub">${kpi.overnight} overnight</div></div>
         <div class="kpi-card"><div class="kpi-label">수수료</div><div class="kpi-value">${kpi.commission}</div><div class="kpi-sub">손실 대비 비중</div></div>`;
 }

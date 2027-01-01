@@ -121,9 +121,10 @@ class SlackAgent(BaseAgent):
         wins = d.get("wins", 0)
         losses = d.get("losses", 0)
         wr = d.get("win_rate", 0) * 100
+        even = f" / {d['even']}E" if d.get("even") else ""
         text = (
             f"{emoji} *일일 리포트*\n"
-            f"거래: {total}건 ({wins}W / {losses}L, {wr:.1f}%)\n"
+            f"거래: {total}건 ({wins}W / {losses}L{even}, {wr:.1f}%)\n"
             f"순수익: ${pnl:.2f}"
         )
         stats = self.get_daily_stats()
