@@ -291,6 +291,11 @@ class TossClient:
         })
         return body["result"]["rankings"]
 
+    def get_stocks(self, symbols: list[str]) -> list:
+        """종목 기본 정보 (최대 200건). leverageFactor 는 ETF/ETN 에만 있다."""
+        body = self._request("GET", "/api/v1/stocks", params={"symbols": ",".join(symbols)})
+        return body["result"]
+
     # ── 계좌 ──────────────────────────────────────────────
 
     def get_holdings(self) -> dict:

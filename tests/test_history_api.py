@@ -13,6 +13,10 @@ class FakeClient:
         self.calls.append((symbol, interval, count, before))
         return [{"timestamp": "2026-12-31T06:00:00+09:00", "close": 1.0}]
 
+    def get_stocks(self, symbols):
+        self.calls.append(symbols)
+        return [{"symbol": s} for s in symbols]
+
     def get_rankings(self, rank_type):
         self.calls.append(rank_type)
         return [{"symbol": "AAA"}]
@@ -34,6 +38,14 @@ class HistoryApiTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.client.calls, [("BRK.B", "1m", 150, "2026-12-31T06:00:00+09:00")])
         self.assertEqual(self.http.get("/api/proxy/rankings").get_json(), [{"symbol": "AAA"}])
+
+    def test_stocks(self):
+        r = self.http.get("/api/proxy/stocks?symbols=aaa,brk.b")
+        self.assertEqual(r.get_json(), [{"symbol": "AAA"}, {"symbol": "BRK.B"}])
+        self.assertEqual(self.http.get("/api/proxy/stocks").status_code, 400)
+        self.assertEqual(self.http.get("/api/proxy/stocks?symbols=A/B").status_code, 400)
+        self.status["market_open"] = True
+        self.assertEqual(self.http.get("/api/proxy/stocks?symbols=AAA").status_code, 409)
 
     def test_blocked_while_market_open(self):
         self.status["market_open"] = True

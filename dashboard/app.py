@@ -510,5 +510,17 @@ def api_proxy_rankings():
     return jsonify(client.get_rankings(rank_type="MARKET_TRADING_AMOUNT"))
 
 
+@app.route("/api/proxy/stocks")
+@_safe
+def api_proxy_stocks():
+    client, error = _history_client()
+    if error:
+        return error
+    symbols = request.args.get("symbols", "").upper().split(",")
+    if not 1 <= len(symbols) <= 200 or not all(_SYMBOL_RE.fullmatch(s) for s in symbols):
+        return jsonify({"error": "symbols(콤마 구분, 최대 200개)가 잘못됐습니다"}), 400
+    return jsonify(client.get_stocks(symbols))
+
+
 def run_dashboard(host="0.0.0.0", port=8080):
     app.run(host=host, port=port, debug=False)

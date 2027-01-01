@@ -113,6 +113,9 @@ class ReplayClient:
                         "close": price, "volume": 0}]
         return [series.candle(i) for i in range(max(0, end - count + len(running)), end)] + running
 
+    def get_stocks(self, symbols: list[str]) -> list:
+        return []  # 저장해 둔 종목 정보가 없다. 레버리지 ETF 는 코드 목록으로 걸러진다
+
     def get_rankings(self, rank_type: str = "MARKET_TRADING_AMOUNT") -> list:
         """개장 이후 지금까지의 누적 거래대금 순위."""
         rows = []
