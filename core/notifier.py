@@ -106,12 +106,14 @@ class Notifier:
                 "detail": detail,
                 "time": time.time(),
             })
-            if len(self._error_buffer) >= 5:
-                self._flush_errors()
-            elif not self._error_flush_timer or not self._error_flush_timer.is_alive():
+            flush_now = len(self._error_buffer) >= 5
+            if not flush_now and (not self._error_flush_timer or not self._error_flush_timer.is_alive()):
                 self._error_flush_timer = threading.Timer(10.0, self._flush_errors)
                 self._error_flush_timer.daemon = True
                 self._error_flush_timer.start()
+        # _flush_errors가 같은 락을 잡으므로 반드시 락 밖에서 호출한다
+        if flush_now:
+            self._flush_errors()
 
     def _flush_errors(self):
         with self._error_lock:
@@ -119,6 +121,8 @@ class Notifier:
                 return
             errors = list(self._error_buffer)
             self._error_buffer.clear()
+            # 전송 중에 쌓인 에러가 새 타이머를 걸 수 있도록 비운다
+            self._error_flush_timer = None
 
         by_detail: dict[str, list[str]] = defaultdict(list)
         for e in errors:

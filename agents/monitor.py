@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import time
 from agents.base import BaseAgent
@@ -39,7 +40,8 @@ class MonitorAgent(BaseAgent):
 
     def _check_health(self):
         health = self.context["health"]
-        result = health.check_health()
+        market_open = bool(self.context.get("_status", {}).get("market_open"))
+        result = health.check_health(market_open=market_open)
 
         if result["status"] == "ok":
             self._issue_streak.clear()
@@ -48,8 +50,12 @@ class MonitorAgent(BaseAgent):
         for action in result.get("actions", []):
             self._handle_action(action)
 
-        for issue in result.get("issues", []):
-            key = issue[:40]
+        issues = result.get("issues", [])
+        # 메시지의 경과 초·횟수는 매번 바뀌므로 숫자를 뺀 고정 키로 연속 횟수를 센다
+        keys = [re.sub(r"\d+", "#", issue) for issue in issues]
+        self._issue_streak = {k: v for k, v in self._issue_streak.items() if k in keys}
+
+        for issue, key in zip(issues, keys):
             self._issue_streak[key] = self._issue_streak.get(key, 0) + 1
             if self._issue_streak[key] >= 3:
                 self._escalate(issue)
