@@ -25,6 +25,7 @@ class OrderExecutor:
         self.risk = risk
         self.notifier = notifier
         self._fractional_blocked = False
+        self._blocked_alerted: set[str] = set()
         self._sell_cooldown: dict[str, float] = {}
         self._daily_buy_count: dict[str, int] = {}
         self._strategy_daily_count: dict[str, int] = {}
@@ -36,8 +37,24 @@ class OrderExecutor:
             self._daily_buy_count.clear()
             self._strategy_daily_count.clear()
             self._sell_cooldown.clear()
-            self._fractional_blocked = False
+            self.release_sell_block()
             self._last_daily_reset = today
+
+    def release_sell_block(self):
+        """소수점 주문 거부로 막힌 매도를 다시 허용한다."""
+        if self._fractional_blocked:
+            logger.info("Fractional sell block released")
+        self._fractional_blocked = False
+        self._blocked_alerted.clear()
+
+    def claim_blocked_alert(self, symbol: str) -> bool:
+        """매도 실패 긴급 알림을 보내도 되는지 판단. 차단 중에는 종목당 1회만 True."""
+        if not self._fractional_blocked:
+            return True
+        if symbol in self._blocked_alerted:
+            return False
+        self._blocked_alerted.add(symbol)
+        return True
 
     def execute_buy(self, symbol: str, price: float, strategies: list[str], reason: str, strategy: str = "") -> bool:
         self._reset_daily_counts_if_needed()

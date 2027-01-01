@@ -79,6 +79,7 @@ class TradingAgent(BaseAgent):
                     notifier.notify_trading_start(end_str, 100)
                     self.emit("market_open")
                     self._update_exchange_rate()
+                    self.context["executor"].release_sell_block()
                     self._evaluate_overnight_positions()
                     return True
 
@@ -137,6 +138,7 @@ class TradingAgent(BaseAgent):
         notifier.notify_trading_start(end_str, 100)
         self.emit("market_open")
         self._update_exchange_rate()
+        self.context["executor"].release_sell_block()
         self._evaluate_overnight_positions()
         return True
 
@@ -392,7 +394,8 @@ class TradingAgent(BaseAgent):
                     logger.error("[trading] STOP LOSS FAILED for %s (pnl %.2f%%). Retrying...", symbol, pnl_pct * 100)
                     sold = executor.execute_sell(symbol, quantity, current_price, f"stop_loss_retry ({pnl_pct*100:.2f}%)")
                     if not sold:
-                        notifier.notify_critical(f"손절 실패 {symbol} ({pnl_pct*100:.1f}%) — 수동 매도 필요!")
+                        if executor.claim_blocked_alert(symbol):
+                            notifier.notify_critical(f"손절 실패 {symbol} ({pnl_pct*100:.1f}%) — 수동 매도 필요!")
                         health.record_error("stop_loss_fail", f"{symbol}: {pnl_pct*100:.2f}%")
                 self.emit("stop_loss_triggered", {"symbol": symbol, "pnl_pct": pnl_pct})
                 pos_count = len(db.get_positions())
