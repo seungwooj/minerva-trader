@@ -158,6 +158,16 @@ def init_db():
         conn.execute("ALTER TABLE trades ADD COLUMN fill_price REAL")
     if "commission" not in trade_cols:
         conn.execute("ALTER TABLE trades ADD COLUMN commission REAL")
+    if "tax" not in trade_cols:
+        conn.execute("ALTER TABLE trades ADD COLUMN tax REAL")
+    if "filled_quantity" not in trade_cols:
+        conn.execute("ALTER TABLE trades ADD COLUMN filled_quantity REAL")
+    # migrate: 손익 행과 매수·매도 주문의 연결 (이전 행은 NULL 이며 다시 계산하지 않는다)
+    detail_cols = {r[1] for r in conn.execute("PRAGMA table_info(trade_details)").fetchall()}
+    if "buy_order_id" not in detail_cols:
+        conn.execute("ALTER TABLE trade_details ADD COLUMN buy_order_id TEXT")
+    if "sell_order_id" not in detail_cols:
+        conn.execute("ALTER TABLE trade_details ADD COLUMN sell_order_id TEXT")
     # migrate: review_actions implementation tracking columns
     ra_cols = {r[1] for r in conn.execute("PRAGMA table_info(review_actions)").fetchall()}
     if "implementation_status" not in ra_cols:
@@ -183,6 +193,40 @@ def init_db():
         """)
     conn.commit()
     conn.close()
+
+
+def _apply_fills(conn: sqlite3.Connection, detail_id: int):
+    """체결 정보로 trade_details 행의 체결가와 손익(수수료·세금 차감)을 다시 계산한다.
+
+    체결 정보가 없는 쪽은 기록돼 있는 값을 그대로 쓰므로, 매수·매도 중 어느 쪽이 먼저 와도
+    결과가 같고 여러 번 호출해도 된다.
+    """
+    row = conn.execute("SELECT * FROM trade_details WHERE id = ?", (detail_id,)).fetchone()
+    entry_price, exit_price, quantity = row["entry_price"], row["exit_price"], row["quantity"]
+    costs = 0.0
+    filled = False
+    for side, order_id in (("BUY", row["buy_order_id"]), ("SELL", row["sell_order_id"])):
+        fill = conn.execute(
+            "SELECT fill_price, filled_quantity, commission, tax FROM trades WHERE order_id = ? AND side = ? AND fill_price IS NOT NULL",
+            (order_id, side),
+        ).fetchone()
+        if not fill:
+            continue
+        filled = True
+        costs += (fill["commission"] or 0) + (fill["tax"] or 0)
+        if side == "BUY":
+            entry_price = fill["fill_price"]
+        else:
+            exit_price = fill["fill_price"]
+            quantity = fill["filled_quantity"] or quantity
+    # 매도가가 0(시세 불명)이면 매도 체결이 올 때까지 두고 본다
+    if not filled or not exit_price or entry_price * quantity <= 0:
+        return
+    pnl = (exit_price - entry_price) * quantity - costs
+    conn.execute(
+        "UPDATE trade_details SET entry_price = ?, exit_price = ?, quantity = ?, pnl = ?, pnl_pct = ? WHERE id = ?",
+        (entry_price, exit_price, quantity, pnl, pnl / (entry_price * quantity), detail_id),
+    )
 
 
 class TradeDB:
@@ -218,23 +262,47 @@ class TradeDB:
         entry_time = datetime.fromisoformat(pos["entry_time"])
         hold_minutes = (datetime.now() - entry_time).total_seconds() / 60
 
+        # 포지션은 record_entry 에서만 생기므로 마지막 BUY 가 이 포지션의 매수 주문이다
+        buy = conn.execute(
+            "SELECT order_id FROM trades WHERE side = 'BUY' AND symbol = ? ORDER BY id DESC LIMIT 1", (symbol,)
+        ).fetchone()
         conn.execute(
             "INSERT INTO trades (trade_date, symbol, side, quantity, price, strategy_signals, order_id) VALUES (?, ?, 'SELL', ?, ?, ?, ?)",
             (today, symbol, quantity, exit_price, pos["strategy_signals"], order_id),
         )
-        conn.execute(
-            "INSERT INTO trade_details (trade_date, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, strategy_signals, exit_reason, entry_time, exit_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (today, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, pos["strategy_signals"], reason, pos["entry_time"], datetime.now().isoformat()),
-        )
+        detail_id = conn.execute(
+            "INSERT INTO trade_details (trade_date, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, strategy_signals, exit_reason, entry_time, exit_time, buy_order_id, sell_order_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (today, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, pos["strategy_signals"], reason, pos["entry_time"], datetime.now().isoformat(),
+             buy["order_id"] if buy else None, order_id),
+        ).lastrowid
         conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
         conn.commit()
+        # 매수 체결이 이미 와 있으면 반영한다. 실패해도 위의 매도 기록은 남는다.
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            _apply_fills(conn, detail_id)
+            conn.commit()
+        except Exception as e:
+            logger.warning("Fill recalculation failed for %s: %s", symbol, e)
         conn.close()
 
-    def record_fill(self, order_id: str, fill_price: float, commission: float | None):
+    def record_fill(self, order_id: str, fill_price: float, commission: float | None,
+                    tax: float | None = None, filled_quantity: float | None = None) -> set[str]:
+        """체결 정보를 저장하고 관련 손익 행을 다시 계산한다. 바뀐 행의 세션 날짜를 돌려준다."""
         conn = get_conn()
-        conn.execute("UPDATE trades SET fill_price = ?, commission = ? WHERE order_id = ?", (fill_price, commission, order_id))
+        conn.execute(
+            "UPDATE trades SET fill_price = ?, commission = ?, tax = ?, filled_quantity = ? WHERE order_id = ?",
+            (fill_price, commission, tax, filled_quantity, order_id),
+        )
+        rows = conn.execute(
+            f"SELECT id, {SESSION_DATE_SQL} AS day FROM trade_details WHERE buy_order_id = ? OR sell_order_id = ?",
+            (order_id, order_id),
+        ).fetchall()
+        for row in rows:
+            _apply_fills(conn, row["id"])
         conn.commit()
         conn.close()
+        return {row["day"] for row in rows}
 
     def update_high_water(self, symbol: str, price: float):
         conn = get_conn()
@@ -357,6 +425,12 @@ class TradeDB:
         )
         conn.commit()
         conn.close()
+
+    def has_daily_pnl(self, d: str) -> bool:
+        conn = get_conn()
+        row = conn.execute("SELECT 1 FROM daily_pnl WHERE trade_date = ?", (d,)).fetchone()
+        conn.close()
+        return row is not None
 
     def get_pnl_history(self, days: int = 30) -> list[dict]:
         conn = get_conn()

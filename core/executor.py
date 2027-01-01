@@ -11,6 +11,7 @@ import time
 from datetime import datetime
 from api.toss_client import TossClient
 from core.database import TradeDB
+from core.performance import PerformanceTracker
 from core.risk_manager import RiskManager
 from core.notifier import Notifier
 from config import COOLDOWN_SAME_SYMBOL_SEC, MAX_TRADES_PER_SYMBOL_PER_DAY, MAX_POSITIONS_PER_STRATEGY, MAX_TRADES_PER_STRATEGY_PER_DAY
@@ -24,6 +25,10 @@ _FINAL_ORDER_STATUSES = {"FILLED", "CANCELED", "REJECTED", "REPLACED"}
 
 def _order_id(result) -> str | None:
     return result.get("orderId") if isinstance(result, dict) else None
+
+
+def _num(value) -> float | None:
+    return None if value is None else float(value)
 
 
 class OrderExecutor:
@@ -186,7 +191,12 @@ class OrderExecutor:
                 if order.get("status") not in _FINAL_ORDER_STATUSES or fill_price is None:
                     continue
                 commission = execution.get("commission")
-                self.db.record_fill(order_id, float(fill_price), None if commission is None else float(commission))
+                days = self.db.record_fill(
+                    order_id, float(fill_price), _num(commission),
+                    tax=_num(execution.get("tax")), filled_quantity=_num(execution.get("filledQuantity")),
+                )
+                for day in days:
+                    PerformanceTracker(self.db).refresh_daily_stats(day)
                 if commission is not None:
                     return
             except Exception as e:
