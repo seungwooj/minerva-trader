@@ -16,6 +16,7 @@ __pycache__/
 data/*.pid
 data/weights.json
 data/strategy_state.json
+data/backtest/
 logs/
 reviews/
 
