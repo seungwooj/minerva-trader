@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import logging
 from enum import Enum
@@ -33,9 +34,9 @@ REVIEW_PROMPT = """너는 미국 주식 자동매매 봇 'Minerva Trader'의 리
   1. 핵심 지표 (순 P&L, 승률, 총 거래 수, 미청산 수)
   2. 전략별 성과 분석 (각 전략의 진입/청산 건수, 수익률, 문제점)
   3. 주요 이슈 (손절, shutdown 매도, 오버나잇 등 비정상 상황)
-  4. 개선 제안 (우선순위별로 구체적이고 실행 가능한 것만)
-- 마지막에 반드시 아래 형식으로 액션 목록을 출력해. 한 줄에 JSON array로:
-ACTION_LIST: [{{"key":"snake_case_id","title":"제목","description":"설명","priority":"critical 또는 high 또는 medium"}}]
+- '문제 확인', '해결 방안', '개선 권고' 섹션은 본문에 쓰지 마. 아래 ACTION_LIST로 자동 생성된다.
+- 마지막에 반드시 아래 형식으로 액션 목록을 출력해. 한 줄에 JSON array로 (없으면 빈 array):
+ACTION_LIST: [{{"title":"제목","problem":"확인한 문제","solution":"해결 방안","description":"개선 권고 요약","priority":"critical 또는 high 또는 medium"}}]
 - 액션은 구체적이고 실행 가능한 것만. 최대 5개, 임팩트 순.
 
 --- 거래 데이터 ---
@@ -50,6 +51,63 @@ ACTION_LIST: [{{"key":"snake_case_id","title":"제목","description":"설명","p
 --- 시스템 상태 ---
 {health}
 """
+
+
+PRIORITY_LABELS = {"critical": "Critical", "high": "High", "medium": "Medium"}
+
+
+def _one_line(value) -> str:
+    # 대시보드 파서는 항목을 한 줄로 읽고, ✅는 '해결됨' 표시로 해석한다
+    return " ".join(str(value or "").replace("**", "").replace("✅", "").split())
+
+
+def render_action_sections(content: str, actions: list[dict]) -> tuple[str, list[dict]]:
+    """대시보드 파서 형식의 세 섹션을 붙이고, 같은 번호의 rec_N 액션을 돌려준다."""
+    body = []
+    skip_level = 0
+    for line in content.split("\n"):
+        heading = re.match(r"^(#{1,6})\s+(.*)", line)
+        if heading:
+            level = len(heading.group(1))
+            if level <= skip_level:
+                skip_level = 0
+            # 본문에 같은 이름의 섹션이 있으면 번호가 어긋나므로 제거한다
+            if not skip_level and level >= 2 and re.search(r"문제\s*확인|해결\s*방안|개선\s*권고", heading.group(2)):
+                skip_level = level
+        if not skip_level:
+            body.append(line)
+    content = "\n".join(body).strip()
+
+    rows, problems, solutions = [], [], []
+    order = list(PRIORITY_LABELS)
+
+    def priority_of(action):
+        value = str(action.get("priority", "")).lower()
+        return value if value in PRIORITY_LABELS else "medium"
+
+    for num, action in enumerate(sorted(actions, key=lambda a: order.index(priority_of(a))), 1):
+        # 파서가 " — "로 제목과 설명을 나누므로 제목에는 남기지 않는다
+        title = re.sub(r"\s+-\s+|\s*—\s*", ", ", _one_line(action.get("title"))).strip(" ,-") or f"항목 {num}"
+        description = _one_line(action.get("description")) or title
+        problems.append(f"{num}. **{title}** — {_one_line(action.get('problem')) or description}")
+        solutions.append(f"{num}. **{title}** — {_one_line(action.get('solution')) or description}")
+        rows.append({"action_key": f"rec_{num}", "title": title,
+                     "description": description, "priority": priority_of(action)})
+
+    if not rows:
+        return content + "\n", rows
+
+    recs = []
+    for priority, label in PRIORITY_LABELS.items():
+        group = [f"- **#{r['action_key'][4:]}** {r['title']} — {r['description']}"
+                 for r in rows if r["priority"] == priority]
+        if group:
+            recs.append(f"### {label}\n\n" + "\n".join(group))
+
+    content += ("\n\n## 문제 확인\n\n" + "\n".join(problems)
+                + "\n\n## 해결 방안\n\n" + "\n".join(solutions)
+                + "\n\n## 개선 권고\n\n" + "\n\n".join(recs) + "\n")
+    return content, rows
 
 
 class ReviewState(Enum):
@@ -73,31 +131,28 @@ class ReviewAgent(BaseAgent):
             if events:
                 today = session_date()
                 if today != self._last_review_date:
-                    self._execute_review(today)
+                    self._execute_review(today, events[-1].data.get("health_stats"))
                     self._last_review_date = today
             self._sleep(60)
 
-    def _execute_review(self, today: str):
+    def _execute_review(self, today: str, health_stats: dict | None = None):
         logger.info("[review] Starting daily review for %s", today)
         try:
             self._review_state = ReviewState.COLLECTING
-            data = self._collect_data(today)
+            data = self._collect_data(today, health_stats)
 
             self._review_state = ReviewState.ANALYZING
             result = self._generate_review(today, data)
 
             self._review_state = ReviewState.DONE
 
-            notifier = self.context["notifier"]
+            # 알림은 review_complete 이벤트를 받는 SlackAgent만 보낸다
             action_count = len(result.get("actions", []))
-            notifier._send_slack(
-                f":clipboard: *리뷰 완료* | 수정 제안 {action_count}건\n"
-                f"{DASHBOARD_URL}"
-            )
-
             self.emit("review_complete", {
                 "date": today,
                 "action_count": action_count,
+                "ai_failed": result["ai_failed"],
+                "actions_failed": result["actions_failed"],
                 "review_path": result["review_path"],
                 "dashboard_url": DASHBOARD_URL,
             })
@@ -111,7 +166,7 @@ class ReviewAgent(BaseAgent):
                 "error": str(e),
             })
 
-    def _collect_data(self, today: str) -> dict:
+    def _collect_data(self, today: str, health_stats: dict | None = None) -> dict:
         db = self.context["db"]
         conn = get_conn()
         try:
@@ -125,7 +180,9 @@ class ReviewAgent(BaseAgent):
             conn.close()
 
         positions = db.get_positions()
-        health_stats = self.context["health"].get_stats()
+        # post_market 이벤트에 담긴 값은 일일 초기화 전에 저장한 통계다
+        if health_stats is None:
+            health_stats = self.context["health"].get_stats()
 
         total = len(trades)
         wins = sum(1 for t in trades if (t["pnl_pct"] or 0) > 0)
@@ -152,20 +209,26 @@ class ReviewAgent(BaseAgent):
 
         ai_review = self._run_ai_analysis(data)
 
+        actions_failed = False
         if ai_review:
             review_content = ai_review["content"]
             actions = ai_review["actions"]
+            actions_failed = actions is None
+            actions = actions or []
         else:
             logger.warning("[review] AI analysis failed, using rule-based fallback")
             review_content = self._build_fallback_review(today, data)
             actions = self._detect_actions(data)
 
+        review_content, actions = render_action_sections(review_content, actions)
         review_path.write_text(review_content, encoding="utf-8")
         logger.info("[review] Review saved: %s (%d chars)", review_path, len(review_content))
 
         if actions:
-            self.context["db"].save_review_actions(today, actions)
-            logger.info("[review] Saved %d actions", len(actions))
+            if self.context["db"].replace_pending_review_actions(today, actions):
+                logger.info("[review] Saved %d actions", len(actions))
+            else:
+                logger.warning("[review] %s already has decided actions, keeping them", today)
 
         self.context["db"].save_analyst_report(
             report=review_content[:5000],
@@ -173,11 +236,12 @@ class ReviewAgent(BaseAgent):
             applied="pending",
         )
 
-        return {"review_path": str(review_path), "actions": actions}
+        return {"review_path": str(review_path), "actions": actions,
+                "ai_failed": not ai_review, "actions_failed": actions_failed}
 
     def _run_ai_analysis(self, data: dict) -> dict | None:
         prompt = REVIEW_PROMPT.format(
-            data=json.dumps(data["trades"][:50], indent=2, default=str, ensure_ascii=False)[:4000],
+            data=json.dumps(data["trades"], default=str, ensure_ascii=False),
             strategy_perf=json.dumps(data["strat_perf"], indent=2, default=str, ensure_ascii=False),
             positions=json.dumps(data["positions"], indent=2, default=str, ensure_ascii=False),
             health=json.dumps(data["health_stats"], indent=2, default=str, ensure_ascii=False),
@@ -199,14 +263,18 @@ class ReviewAgent(BaseAgent):
                 logger.error("[review] AI output too short (%d chars)", len(output))
                 return None
 
-            actions = []
+            actions = None  # None = ACTION_LIST가 없거나 읽지 못함
             content_lines = []
             for line in output.split("\n"):
                 if line.strip().startswith("ACTION_LIST:"):
                     raw = line.strip()[len("ACTION_LIST:"):].strip()
                     try:
-                        actions = json.loads(raw)
+                        parsed = json.loads(raw)
                     except json.JSONDecodeError:
+                        parsed = None
+                    if isinstance(parsed, list) and all(isinstance(a, dict) and a.get("title") for a in parsed):
+                        actions = parsed
+                    else:
                         logger.warning("[review] Failed to parse ACTION_LIST: %s", raw[:100])
                 else:
                     content_lines.append(line)
@@ -263,11 +331,13 @@ class ReviewAgent(BaseAgent):
         actions = []
         if data["win_rate"] < 40:
             actions.append({"key": "low_win_rate", "title": f"승률 {data['win_rate']:.0f}%",
-                            "description": "승률 40% 미만 — 전략 임계값 검토 필요", "priority": "critical"})
+                            "description": "승률 40% 미만 — 전략 임계값 검토 필요", "priority": "critical",
+                            "problem": "승률 40% 미만", "solution": "전략 임계값 검토"})
         stop_losses = [t for t in data["trades"] if "stop_loss" in (t.get("exit_reason") or "")]
         if len(stop_losses) > data["total"] * 0.3:
             actions.append({"key": "excessive_stops", "title": f"손절 {len(stop_losses)}/{data['total']}건",
-                            "description": "과다 손절 — 진입 조건 강화 필요", "priority": "critical"})
+                            "description": "과다 손절 — 진입 조건 강화 필요", "priority": "critical",
+                            "problem": "과다 손절", "solution": "진입 조건 강화 검토"})
         if data["net_pnl"] < -5:
             actions.append({"key": "significant_loss", "title": f"순손실 ${data['net_pnl']:.2f}",
                             "description": "유의미한 손실 발생", "priority": "high"})
