@@ -1,12 +1,12 @@
 """종목 스캐너.
 
-거래대금 상위 100개 종목을 조회하고, 레버리지 ETF/저가주를 필터링하여
+거래대금 상위 100개 종목을 조회하고, 레버리지 ETF/초단기 국채 ETF/저가주를 필터링하여
 전략 평가 대상 워치리스트를 생성한다.
 """
 from __future__ import annotations
 import logging
 from api.toss_client import TossClient
-from config import SCAN_TOP_N, MIN_PRICE_USD
+from config import SCAN_TOP_N, MIN_PRICE_USD, EXCLUDED_BUY_SYMBOLS
 import re
 
 logger = logging.getLogger(__name__)
@@ -48,6 +48,8 @@ class Scanner:
             if price < MIN_PRICE_USD:
                 continue
             sym = stock["symbol"]
+            if sym in EXCLUDED_BUY_SYMBOLS:
+                continue
             name = stock.get("name", sym)
             if sym in LEVERAGED_ETF_SYMBOLS or LEVERAGED_ETF_PATTERN.search(name):
                 continue
