@@ -1,10 +1,13 @@
 import logging
+import threading
 from flask import Flask, render_template, jsonify, request
+from core import impl_engine
 from core.database import TradeDB, get_conn, session_date, SESSION_DATE_SQL
 
 app = Flask(__name__)
 db = TradeDB()
 logger = logging.getLogger(__name__)
+_submit_lock = threading.Lock()  # 트리거 파일 쓰기와 처리가 겹치지 않게
 
 
 def _safe(fn):
@@ -366,10 +369,16 @@ def api_submit_review_decisions(date):
 
     token = os.getenv("SLACK_BOT_TOKEN", "")
     channel = os.getenv("SLACK_CHANNEL_ID", "")
+    slack_error = None
     if token and channel:
-        requests.post("https://slack.com/api/chat.postMessage",
-                       headers={"Authorization": f"Bearer {token}"},
-                       json={"channel": channel, "text": "\n".join(lines)})
+        try:
+            requests.post("https://slack.com/api/chat.postMessage",
+                          headers={"Authorization": f"Bearer {token}"},
+                          json={"channel": channel, "text": "\n".join(lines)},
+                          timeout=impl_engine.SLACK_TIMEOUT_SEC)
+        except Exception as e:
+            logger.error("Slack send failed: %s", e)
+            slack_error = str(e)
 
     trigger_items = []
     for a in actions:
@@ -382,16 +391,34 @@ def api_submit_review_decisions(date):
                 "status": a["status"],
                 "priority": a.get("priority", "medium"),
             })
+    implementation = None
+    engine_error = None
     if trigger_items:
-        trigger_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "pending_implementations.json")
-        with open(trigger_path, "w") as f:
-            json.dump({
-                "review_date": date,
-                "submitted_at": dt.now().isoformat(),
-                "items": trigger_items,
-            }, f, ensure_ascii=False, indent=2)
+        try:
+            with _submit_lock:
+                impl_engine.TRIGGER_FILE.parent.mkdir(parents=True, exist_ok=True)
+                with open(impl_engine.TRIGGER_FILE, "w") as f:
+                    json.dump({
+                        "review_date": date,
+                        "submitted_at": dt.now().isoformat(),
+                        "items": trigger_items,
+                    }, f, ensure_ascii=False, indent=2)
+                implementation = impl_engine.process_trigger()
+            if implementation is None:
+                raise RuntimeError("트리거 파일을 읽지 못함")
+        except Exception as e:
+            logger.exception("implementation engine failed for %s", date)
+            engine_error = f"{type(e).__name__}: {e}"
 
-    return jsonify({"result": "submitted", "approved": len(approved), "rejected": len(rejected), "pending": len(pending)})
+    return jsonify({
+        "result": "submitted",
+        "approved": len(approved),
+        "rejected": len(rejected),
+        "pending": len(pending),
+        "implementation": implementation,
+        "engine_error": engine_error,
+        "slack_error": slack_error,
+    })
 
 
 @app.route("/api/proxy/holdings")
