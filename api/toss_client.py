@@ -245,8 +245,12 @@ class TossClient:
         result = body["result"]
         return result[0] if isinstance(result, list) else result
 
-    def get_candles(self, symbol: str, interval: str = "1m", count: int = 60) -> list:
-        body = self._request("GET", "/api/v1/candles", params={"symbol": symbol, "market": "us", "interval": interval, "count": count})
+    def get_candles(self, symbol: str, interval: str = "1m", count: int = 60, before: str | None = None) -> list:
+        """캔들 조회. before(ISO 8601)를 주면 timestamp 가 그 이하인 봉만 반환한다."""
+        params = {"symbol": symbol, "market": "us", "interval": interval, "count": count}
+        if before:
+            params["before"] = before
+        body = self._request("GET", "/api/v1/candles", params=params)
         raw = body["result"].get("candles", [])
         candles = [
             {
