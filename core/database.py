@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import logging
 from datetime import datetime, date, timedelta
 from pathlib import Path
 from config import DB_PATH
+
+logger = logging.getLogger(__name__)
 
 
 # 미국 정규장은 KST 자정을 넘긴다(22:30~05:00 또는 23:30~06:00).
@@ -165,6 +168,19 @@ def init_db():
         conn.execute("ALTER TABLE review_actions ADD COLUMN branch_name TEXT")
     if "implementation_note" not in ra_cols:
         conn.execute("ALTER TABLE review_actions ADD COLUMN implementation_note TEXT")
+    if "commit_sha" not in ra_cols:
+        conn.execute("ALTER TABLE review_actions ADD COLUMN commit_sha TEXT")
+    # merged 는 PR 번호나 커밋 근거가 있어야 한다. 트리거라서 sqlite3 로 직접 써도 막힌다.
+    for name, event in (("insert", "INSERT"), ("update", "UPDATE OF implementation_status, pr_number, commit_sha")):
+        conn.execute(f"""
+            CREATE TRIGGER IF NOT EXISTS review_actions_merged_evidence_{name}
+            BEFORE {event} ON review_actions
+            WHEN NEW.implementation_status = 'merged'
+                 AND NEW.pr_number IS NULL AND TRIM(COALESCE(NEW.commit_sha, '')) = ''
+            BEGIN
+                SELECT RAISE(ABORT, 'merged requires pr_number or commit_sha');
+            END
+        """)
     conn.commit()
     conn.close()
 
@@ -390,10 +406,18 @@ class TradeDB:
     def save_review_actions(self, review_date: str, actions: list[dict]):
         conn = get_conn()
         for a in actions:
-            conn.execute(
-                "INSERT OR REPLACE INTO review_actions (review_date, action_key, title, description, priority) VALUES (?, ?, ?, ?, ?)",
-                (review_date, a.get("action_key", a.get("key", "")), a["title"], a.get("description", ""), a.get("priority", "medium")),
+            key = a.get("action_key", a.get("key", ""))
+            # 승인/거부했거나 구현이 시작된 항목은 그대로 둔다(승인이 다른 내용으로 옮겨가지 않게).
+            cur = conn.execute(
+                """INSERT INTO review_actions (review_date, action_key, title, description, priority) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(review_date, action_key) DO UPDATE SET
+                       title = excluded.title, description = excluded.description, priority = excluded.priority
+                   WHERE review_actions.status = 'pending'
+                     AND COALESCE(review_actions.implementation_status, 'none') = 'none'""",
+                (review_date, key, a["title"], a.get("description", ""), a.get("priority", "medium")),
             )
+            if cur.rowcount == 0:
+                logger.warning("review action %s/%s already decided, not overwritten", review_date, key)
         conn.commit()
         conn.close()
 
@@ -415,7 +439,11 @@ class TradeDB:
         conn.commit()
         conn.close()
 
-    def update_implementation_status(self, action_id: int, status: str, pr_number: int | None = None, branch_name: str | None = None, note: str | None = None):
+    def update_implementation_status(self, action_id: int, status: str, pr_number: int | None = None, branch_name: str | None = None, note: str | None = None, commit_sha: str | None = None):
+        """status: none, queued, implementing, pr_created, partial, merged, reverted, skipped.
+
+        merged 는 pr_number 나 commit_sha 가 (이번 호출 또는 기존 행에) 없으면 sqlite3.IntegrityError.
+        """
         conn = get_conn()
         updates = ["implementation_status = ?"]
         params: list = [status]
@@ -428,6 +456,9 @@ class TradeDB:
         if note is not None:
             updates.append("implementation_note = ?")
             params.append(note)
+        if commit_sha is not None:
+            updates.append("commit_sha = ?")
+            params.append(commit_sha)
         params.append(action_id)
         conn.execute(f"UPDATE review_actions SET {', '.join(updates)} WHERE id = ?", params)
         conn.commit()
@@ -445,7 +476,7 @@ class TradeDB:
     def get_implementation_summary(self, review_date: str) -> list[dict]:
         conn = get_conn()
         rows = conn.execute(
-            "SELECT id, action_key, title, description, priority, status, implementation_status, pr_number, branch_name, implementation_note FROM review_actions WHERE review_date = ? ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END",
+            "SELECT id, action_key, title, description, priority, status, implementation_status, pr_number, branch_name, implementation_note, commit_sha FROM review_actions WHERE review_date = ? ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END",
             (review_date,),
         ).fetchall()
         conn.close()

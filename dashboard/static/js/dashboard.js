@@ -517,6 +517,7 @@ const IMPL_STATUS_LABELS = {
     queued: "대기",
     implementing: "구현 중",
     pr_created: "PR 생성됨",
+    partial: "일부 구현",
     merged: "머지 완료",
     reverted: "되돌림",
     skipped: "스킵",
@@ -526,6 +527,7 @@ const IMPL_STATUS_COLORS = {
     queued: "#f59e0b",
     implementing: "#3b82f6",
     pr_created: "#8b5cf6",
+    partial: "#f97316",
     merged: "#22c55e",
     reverted: "#ef4444",
     skipped: "#94a3b8",
@@ -553,9 +555,11 @@ async function loadImplementationStatus(date) {
             badge.textContent = label;
             badge.style.background = color + "22";
             badge.style.color = color;
-            if (item.pr_number) {
-                badge.title = `PR #${item.pr_number} (${item.branch_name || ""})`;
-            }
+            badge.title = [
+                item.pr_number ? `PR #${item.pr_number} (${item.branch_name || ""})` : "",
+                item.commit_sha ? `commit ${item.commit_sha}` : "",
+                item.implementation_note || "",
+            ].filter(Boolean).join(" · ");
         }
     } catch (err) {}
 }
