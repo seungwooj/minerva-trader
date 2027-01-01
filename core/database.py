@@ -149,6 +149,12 @@ def init_db():
         conn.execute("ALTER TABLE positions ADD COLUMN high_water_price REAL DEFAULT 0")
     if "strategy" not in cols:
         conn.execute("ALTER TABLE positions ADD COLUMN strategy TEXT DEFAULT ''")
+    # migrate: 실제 체결 정보 (주문 조회 결과, 확인 전에는 NULL)
+    trade_cols = {r[1] for r in conn.execute("PRAGMA table_info(trades)").fetchall()}
+    if "fill_price" not in trade_cols:
+        conn.execute("ALTER TABLE trades ADD COLUMN fill_price REAL")
+    if "commission" not in trade_cols:
+        conn.execute("ALTER TABLE trades ADD COLUMN commission REAL")
     # migrate: review_actions implementation tracking columns
     ra_cols = {r[1] for r in conn.execute("PRAGMA table_info(review_actions)").fetchall()}
     if "implementation_status" not in ra_cols:
@@ -167,13 +173,13 @@ class TradeDB:
     def __init__(self):
         init_db()
 
-    def record_entry(self, symbol: str, quantity: int, price: float, strategies: list[str], strategy: str = ""):
+    def record_entry(self, symbol: str, quantity: int, price: float, strategies: list[str], strategy: str = "", order_id: str | None = None):
         conn = get_conn()
         today = date.today().isoformat()
         signals_json = json.dumps(strategies)
         conn.execute(
-            "INSERT INTO trades (trade_date, symbol, side, quantity, price, strategy_signals) VALUES (?, ?, 'BUY', ?, ?, ?)",
-            (today, symbol, quantity, price, signals_json),
+            "INSERT INTO trades (trade_date, symbol, side, quantity, price, strategy_signals, order_id) VALUES (?, ?, 'BUY', ?, ?, ?, ?)",
+            (today, symbol, quantity, price, signals_json, order_id),
         )
         conn.execute(
             "INSERT OR REPLACE INTO positions (symbol, quantity, avg_entry_price, entry_time, strategy_signals, high_water_price, strategy) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -182,7 +188,7 @@ class TradeDB:
         conn.commit()
         conn.close()
 
-    def record_exit(self, symbol: str, quantity: int, exit_price: float, reason: str):
+    def record_exit(self, symbol: str, quantity: int, exit_price: float, reason: str, order_id: str | None = None):
         conn = get_conn()
         today = date.today().isoformat()
         pos = conn.execute("SELECT * FROM positions WHERE symbol = ?", (symbol,)).fetchone()
@@ -197,14 +203,20 @@ class TradeDB:
         hold_minutes = (datetime.now() - entry_time).total_seconds() / 60
 
         conn.execute(
-            "INSERT INTO trades (trade_date, symbol, side, quantity, price, strategy_signals) VALUES (?, ?, 'SELL', ?, ?, ?)",
-            (today, symbol, quantity, exit_price, pos["strategy_signals"]),
+            "INSERT INTO trades (trade_date, symbol, side, quantity, price, strategy_signals, order_id) VALUES (?, ?, 'SELL', ?, ?, ?, ?)",
+            (today, symbol, quantity, exit_price, pos["strategy_signals"], order_id),
         )
         conn.execute(
             "INSERT INTO trade_details (trade_date, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, strategy_signals, exit_reason, entry_time, exit_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (today, symbol, entry_price, exit_price, quantity, pnl, pnl_pct, hold_minutes, pos["strategy_signals"], reason, pos["entry_time"], datetime.now().isoformat()),
         )
         conn.execute("DELETE FROM positions WHERE symbol = ?", (symbol,))
+        conn.commit()
+        conn.close()
+
+    def record_fill(self, order_id: str, fill_price: float, commission: float | None):
+        conn = get_conn()
+        conn.execute("UPDATE trades SET fill_price = ?, commission = ? WHERE order_id = ?", (fill_price, commission, order_id))
         conn.commit()
         conn.close()
 

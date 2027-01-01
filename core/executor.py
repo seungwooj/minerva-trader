@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import datetime
 from api.toss_client import TossClient
 from core.database import TradeDB
@@ -14,6 +16,14 @@ from core.notifier import Notifier
 from config import COOLDOWN_SAME_SYMBOL_SEC, MAX_TRADES_PER_SYMBOL_PER_DAY, MAX_POSITIONS_PER_STRATEGY, MAX_TRADES_PER_STRATEGY_PER_DAY
 
 logger = logging.getLogger(__name__)
+
+# 체결 조회를 시도하기 전 대기 시간(초). 별도 스레드라 거래를 지연시키지 않는다.
+FILL_LOOKUP_DELAYS = (1, 3, 10, 30)
+_FINAL_ORDER_STATUSES = {"FILLED", "CANCELED", "REJECTED", "REPLACED"}
+
+
+def _order_id(result) -> str | None:
+    return result.get("orderId") if isinstance(result, dict) else None
 
 
 class OrderExecutor:
@@ -103,7 +113,9 @@ class OrderExecutor:
         try:
             result = self.client.buy_market_amount(symbol, amount_usd)
             quantity = round(amount_usd / price, 6)
-            self.db.record_entry(symbol, quantity, price, strategies, strategy=strategy)
+            order_id = _order_id(result)
+            self.db.record_entry(symbol, quantity, price, strategies, strategy=strategy, order_id=order_id)
+            self._record_fill_async(order_id)
             pos_count = len(self.db.get_positions())
             from config import MAX_POSITIONS
             self.notifier.notify_trade(
@@ -126,7 +138,9 @@ class OrderExecutor:
             if actual_qty is not None and actual_qty > 0:
                 quantity = actual_qty
             result = self.client.sell_market(symbol, quantity)
-            self.db.record_exit(symbol, quantity, price, reason)
+            order_id = _order_id(result)
+            self.db.record_exit(symbol, quantity, price, reason, order_id=order_id)
+            self._record_fill_async(order_id)
             pos_count = len(self.db.get_positions())
             from config import MAX_POSITIONS
             self.notifier.notify_trade(
@@ -149,6 +163,32 @@ class OrderExecutor:
             logger.error("Sell order failed for %s: %s", symbol, e)
             self.notifier.notify_error(str(e), symbol=symbol)
             return False
+
+    def _record_fill_async(self, order_id: str | None):
+        """실제 체결가와 수수료를 백그라운드에서 조회해 기록한다. 실패해도 거래에는 영향이 없다."""
+        if not order_id:
+            return
+        try:
+            threading.Thread(target=self._record_fill, args=(order_id,), name=f"fill-{order_id[:8]}", daemon=True).start()
+        except Exception as e:
+            logger.warning("Fill lookup not started for %s: %s", order_id, e)
+
+    def _record_fill(self, order_id: str):
+        for delay in FILL_LOOKUP_DELAYS:
+            time.sleep(delay)
+            try:
+                order = self.client.get_order(order_id)
+                execution = order.get("execution") or {}
+                fill_price = execution.get("averageFilledPrice")
+                if order.get("status") not in _FINAL_ORDER_STATUSES or fill_price is None:
+                    continue
+                commission = execution.get("commission")
+                self.db.record_fill(order_id, float(fill_price), None if commission is None else float(commission))
+                if commission is not None:
+                    return
+            except Exception as e:
+                logger.warning("Fill lookup failed for %s: %s", order_id, e)
+        logger.warning("Fill info incomplete for order %s", order_id)
 
     def _get_actual_quantity(self, symbol: str) -> float | None:
         try:
@@ -176,8 +216,9 @@ class OrderExecutor:
             except Exception as e:
                 logger.error("Force close failed for %s: %s", symbol, e)
                 try:
-                    self.client.sell_market(symbol, quantity)
-                    self.db.record_exit(symbol, quantity, 0, f"{reason} (price unknown)")
+                    order_id = _order_id(self.client.sell_market(symbol, quantity))
+                    self.db.record_exit(symbol, quantity, 0, f"{reason} (price unknown)", order_id=order_id)
+                    self._record_fill_async(order_id)
                 except Exception as e2:
                     logger.critical("CRITICAL: Cannot close %s: %s", symbol, e2)
                     self.notifier.notify_error(f"CRITICAL: Cannot close {symbol}: {e2}")
