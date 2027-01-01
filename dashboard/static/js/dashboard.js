@@ -266,8 +266,9 @@ async function updateStrategyPerf() {
         if (!grouped[row.strategy]) grouped[row.strategy] = { wins: 0, losses: 0, pnl: 0, count: 0 };
         grouped[row.strategy].wins += row.wins;
         grouped[row.strategy].losses += row.losses;
-        grouped[row.strategy].pnl += row.avg_pnl_pct;
-        grouped[row.strategy].count++;
+        const trades = row.wins + row.losses;
+        grouped[row.strategy].pnl += row.avg_pnl_pct * trades;
+        grouped[row.strategy].count += trades;
     }
     for (const [name, s] of Object.entries(grouped)) {
         const total = s.wins + s.losses;
