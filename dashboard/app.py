@@ -490,6 +490,9 @@ def api_proxy_candles():
     symbol = request.args.get("symbol", "").upper()
     before = request.args.get("before")
     count = request.args.get("count", default=200, type=int)
+    interval = request.args.get("interval", "1m")
+    if interval not in ("1m", "1d"):
+        return jsonify({"error": "interval 은 1m 또는 1d 여야 합니다"}), 400
     if not _SYMBOL_RE.fullmatch(symbol) or not 1 <= count <= 200:
         return jsonify({"error": "symbol 또는 count(1~200)가 잘못됐습니다"}), 400
     if before:
@@ -498,7 +501,7 @@ def api_proxy_candles():
                 raise ValueError
         except ValueError:
             return jsonify({"error": "before 는 시간대가 있는 ISO 8601 이어야 합니다"}), 400
-    return jsonify(client.get_candles(symbol, interval="1m", count=count, before=before))
+    return jsonify(client.get_candles(symbol, interval=interval, count=count, before=before))
 
 
 @app.route("/api/proxy/rankings")
