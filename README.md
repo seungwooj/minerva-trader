@@ -9,7 +9,7 @@ Multi-agent architecture with real-time monitoring, Slack notifications, AI-powe
 ```
 main.py
   └─ Orchestrator (event routing, agent lifecycle)
-       ├─ TradingAgent     — market detection, scan/buy/sell loop, closing
+       ├─ TradingAgent     — market detection, daily plan, orders at the open
        ├─ MonitorAgent      — 30s health check, auto-healing, Claude CLI escalation
        ├─ SlackAgent        — priority queue, rate limiting (20 msg/min)
        ├─ ReviewAgent       — post-market AI review (Claude CLI)
@@ -70,14 +70,14 @@ The five intraday strategies (VWAP, RSI, ORB, Volume, EMA) no longer open positi
 ## Multi-Agent System
 
 ### TradingAgent
-Core trading loop running in its own thread. Handles market open detection (time-based, no API polling), scanning, order execution, position management, and closing sell. All orders execute sequentially in a single process — never parallel.
+Core trading loop running in its own thread. Detects the market open (time-based, no API polling), builds the next plan after each close, and places its orders at the open. During the session it only retries unfilled orders, updates P&L, and manages positions left from the intraday strategies. All orders execute sequentially in a single process — never parallel.
 
 ### MonitorAgent
 Checks system health every 30 seconds. Auto-heals common issues (token refresh, scanner reset, rate limit backoff). Escalates to Claude CLI after 3 consecutive failures. Detects stale positions (>10 min without update) and no-trade warnings (>2 hours).
 
 ### SlackAgent
 3-tier priority queue:
-- **CRITICAL**: immediate send (stop loss failures, fund risk)
+- **CRITICAL**: immediate send (failed plan, failed stop loss, account mismatch)
 - **INFO**: normal send (trades, reports, market state)
 - **DEBUG**: log only (auto-recovery, heartbeat)
 
@@ -99,21 +99,23 @@ Runs Flask web server. Exposes:
 | Token expired | Auto-refresh | Silent (daily summary) |
 | API failures (3+) | Scanner reset + backoff | Silent |
 | API failures (10+) | Claude CLI escalation | Start + complete notification |
-| Stop loss failure | Retry once, then alert | CRITICAL (immediate) |
+| Daily plan not ready | Retry every 10 min until the open | CRITICAL if still missing at the open |
+| Stop loss failure (intraday positions) | Retry once, then alert | CRITICAL (immediate) |
 | Auto-recovery | Log only | Daily summary |
 
 ## Slack Notifications
 
 | Category | Priority | Trigger |
 |----------|----------|---------|
+| Trading plan | INFO | After market close: what to sell and buy at the next open, with reasons |
 | Trade execution | INFO | BUY / SELL success |
-| Stop loss | INFO | Position closed at loss (300s cooldown per symbol) |
+| Stop loss | INFO | Intraday position closed at loss (300s cooldown per symbol) |
 | Market state | INFO | Open, close, holiday |
 | Heartbeat | INFO | Every 1 hour (only when positions change) |
 | Daily report | INFO | After market close |
 | Errors | INFO | Batched (10s buffer, max 5 per batch) |
 | Auto-healing | SILENT | Log only, included in daily summary |
-| Critical failures | CRITICAL | Immediate (stop loss failure, fund risk) |
+| Critical failures | CRITICAL | Immediate (failed plan, failed stop loss, account mismatch) |
 
 ## Dashboard
 
@@ -140,6 +142,9 @@ One page (`/`) with four tabs:
 | `/api/proxy/holdings` | Toss Securities holdings (proxied) |
 | `/api/proxy/buying-power` | Available buying power (proxied) |
 | `/api/proxy/market-calendar` | US market calendar (proxied) |
+| `/api/proxy/candles` | Past 1-minute or daily candles (market closed only) |
+| `/api/proxy/rankings` | Trading amount ranking (market closed only) |
+| `/api/proxy/stocks` | Stock type and leverage factor (market closed only) |
 
 ## Setup
 
@@ -184,6 +189,8 @@ cp .env.example .env
 
 ## Key Design Decisions
 
+- **Daily decisions**: Signals use completed daily bars only. The plan is saved to a file, so a restart resumes it without placing an order twice.
+- **Same rules in tests and production**: `strategies/daily.py` is pure functions with no API, DB, or clock access.
 - **Single process**: flock-based PID file guarantees exactly one instance. All trading runs in one thread — no parallel order execution, no token conflicts.
 - **Time-based market detection**: Market calendar API called once at startup. No `is_market_open()` polling — sleep until the known open time.
 - **Token safety**: Toss Securities tokens are single-use per client. Single process ensures no token revocation from concurrent access.
@@ -199,7 +206,7 @@ minerva-trader/
 ├── agents/
 │   ├── base.py              # BaseAgent, Event, AgentState
 │   ├── orchestrator.py      # Event routing, agent lifecycle
-│   ├── trading.py           # TradingAgent (scan/buy/sell loop)
+│   ├── trading.py           # TradingAgent (daily plan, orders, intraday leftovers)
 │   ├── monitor.py           # MonitorAgent (health check, auto-healing)
 │   ├── slack_agent.py       # SlackAgent (priority queue, rate limiting)
 │   ├── review.py            # ReviewAgent (post-market AI review)
@@ -208,6 +215,7 @@ minerva-trader/
 │   ├── toss_client.py       # Toss Securities REST client
 │   └── toss_ws.py           # Toss Securities WebSocket client
 ├── core/
+│   ├── daily_plan.py        # Builds the daily plan and places its orders
 │   ├── scanner.py           # Stock screening (top 100 by trading amount)
 │   ├── aggregator.py        # Signal aggregation (independent judgment)
 │   ├── executor.py          # Order execution (buy/sell)
@@ -219,11 +227,10 @@ minerva-trader/
 │   ├── impl_engine.py       # Turns approved review items into task files
 │   └── registry.py          # Shared references for the dashboard
 ├── strategies/
-│   ├── vwap_reversion.py    # VWAP mean reversion
-│   ├── volume_momentum.py   # Volume spike momentum
-│   ├── orb_breakout.py      # Opening range breakout
-│   ├── ema_crossover.py     # EMA crossover
-│   └── rsi_momentum.py      # RSI momentum
+│   ├── daily.py             # The five daily strategies (active)
+│   └── *_reversion.py, ...  # Intraday strategies (no new positions)
+├── backtest/                # Candle collector and replay of the intraday strategies
+├── tests/                   # Unit tests
 ├── dashboard/
 │   ├── app.py               # Flask routes
 │   ├── templates/           # HTML templates
