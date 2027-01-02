@@ -14,7 +14,7 @@ from core.database import TradeDB
 from core.performance import PerformanceTracker
 from core.risk_manager import RiskManager
 from core.notifier import Notifier
-from config import DAILY_STRATEGY_SLOTS, COOLDOWN_SAME_SYMBOL_SEC, MAX_TRADES_PER_SYMBOL_PER_DAY, MAX_POSITIONS_PER_STRATEGY, MAX_TRADES_PER_STRATEGY_PER_DAY
+from config import DAILY_STRATEGY_SLOTS, WHOLE_SHARE_SYMBOLS, COOLDOWN_SAME_SYMBOL_SEC, MAX_TRADES_PER_SYMBOL_PER_DAY, MAX_POSITIONS_PER_STRATEGY, MAX_TRADES_PER_STRATEGY_PER_DAY
 
 logger = logging.getLogger(__name__)
 
@@ -119,9 +119,18 @@ class OrderExecutor:
             logger.info("Cannot buy %s: order amount $%.2f < $1 minimum", symbol, amount_usd)
             return False
 
+        whole = symbol in WHOLE_SHARE_SYMBOLS
+        quantity = int(amount_usd // price) if whole else round(amount_usd / price, 6)
+        if quantity <= 0:
+            logger.info("Cannot buy %s: one share $%.2f exceeds $%.2f per position", symbol, price, amount_usd)
+            return False
+        amount_usd = quantity * price if whole else amount_usd
+
         try:
-            result = self.client.buy_market_amount(symbol, amount_usd)
-            quantity = round(amount_usd / price, 6)
+            if whole:
+                result = self.client.buy_market(symbol, quantity)
+            else:
+                result = self.client.buy_market_amount(symbol, amount_usd)
             order_id = _order_id(result)
             self.db.record_entry(symbol, quantity, price, strategies, strategy=strategy, order_id=order_id)
             self._record_fill_async(order_id)

@@ -50,7 +50,7 @@ The five intraday strategies (VWAP, RSI, ORB, Volume, EMA) no longer open positi
 |-----------|-------|
 | Market | US equities (NASDAQ + NYSE), regular hours only |
 | Universe | Top 100 by trading amount, leveraged ETFs excluded |
-| Position size | 10% of capital per position |
+| Position size | 10% of capital per position. Inverse ETFs are bought in whole shares within that amount |
 | Max positions | 10 simultaneous |
 | Priority | Larger 5-day average dollar volume first |
 | Order time | At the open: sells first, then buys. Unfilled buys are dropped after 30 minutes |
