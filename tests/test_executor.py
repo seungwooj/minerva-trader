@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
+from api.toss_client import TossAPIError
 from core.executor import OrderExecutor
 
 
@@ -34,6 +35,30 @@ class BuyQuantityTest(unittest.TestCase):
         self.client.buy_market_amount.assert_called_once_with("GE", 75.0)
         self.client.buy_market.assert_not_called()
         self.assertEqual(self.db.record_entry.call_args[0][1], 0.25)
+
+    def reject(self, code, status):
+        self.client.buy_market_amount.side_effect = TossAPIError(code, "x", status=status)
+
+    def test_rejected_fractional_buy_falls_back_to_whole_shares_and_remembers(self):
+        self.reject("stock-restricted", 422)
+        self.assertTrue(self.buy("KO", 30.0, "daily_pullback"))
+        self.client.buy_market.assert_called_once_with("KO", 2)
+        self.assertEqual(self.db.record_entry.call_args[0][:3], ("KO", 2, 30.0))
+        self.buy("KO", 30.0, "daily_pullback")
+        self.assertEqual(self.client.buy_market_amount.call_count, 1)  # 같은 거절을 반복하지 않는다
+
+    def test_fallback_is_skipped_when_one_share_costs_more(self):
+        self.reject("stock-restricted", 422)
+        self.assertFalse(self.buy("GE", 300.0, "daily_pullback"))
+        self.client.buy_market.assert_not_called()
+
+    def test_no_second_order_when_the_first_may_have_filled_or_size_is_irrelevant(self):
+        for code, status in (("max_retries_exceeded", 0), ("internal-error", 500), ("request-in-progress", 409),
+                             ("rate-limit-exceeded", 429), ("insufficient-buying-power", 422), ("order-hours-closed", 422)):
+            with self.subTest(code):
+                self.reject(code, status)
+                self.assertFalse(self.buy("KO", 30.0, "daily_pullback"))
+                self.client.buy_market.assert_not_called()
 
     def test_order_body_has_integer_quantity_and_no_amount(self):
         from api.toss_client import TossClient

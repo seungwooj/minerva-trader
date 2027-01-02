@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 from datetime import datetime
-from api.toss_client import TossClient
+from api.toss_client import TossAPIError, TossClient
 from core.database import TradeDB
 from core.performance import PerformanceTracker
 from core.risk_manager import RiskManager
@@ -21,6 +21,13 @@ logger = logging.getLogger(__name__)
 # 체결 조회를 시도하기 전 대기 시간(초). 별도 스레드라 거래를 지연시키지 않는다.
 FILL_LOOKUP_DELAYS = (1, 3, 10, 30)
 _FINAL_ORDER_STATUSES = {"FILLED", "CANCELED", "REJECTED", "REPLACED"}
+
+
+# 1주 단위로 바꿔도 결과가 같은 거절. 나머지 400·422 거절은 소수점 때문일 수 있다고 본다
+_NOT_FRACTIONAL_ERRORS = {
+    "insufficient-buying-power", "order-hours-closed", "amount-order-outside-regular-hours",
+    "account-restricted", "account-header-required", "prerequisite-required", "max-order-amount-exceeded",
+}
 
 
 def _order_id(result) -> str | None:
@@ -40,6 +47,7 @@ class OrderExecutor:
         self.risk = risk
         self.notifier = notifier
         self._blocked_alerted: set[str] = set()
+        self._whole_only: set[str] = set(WHOLE_SHARE_SYMBOLS)
         self._fractional_blocked = False
         self._last_daily_reset: str = ""
 
@@ -119,18 +127,12 @@ class OrderExecutor:
             logger.info("Cannot buy %s: order amount $%.2f < $1 minimum", symbol, amount_usd)
             return False
 
-        whole = symbol in WHOLE_SHARE_SYMBOLS
-        quantity = int(amount_usd // price) if whole else round(amount_usd / price, 6)
-        if quantity <= 0:
-            logger.info("Cannot buy %s: one share $%.2f exceeds $%.2f per position", symbol, price, amount_usd)
-            return False
-        amount_usd = quantity * price if whole else amount_usd
-
         try:
-            if whole:
-                result = self.client.buy_market(symbol, quantity)
-            else:
-                result = self.client.buy_market_amount(symbol, amount_usd)
+            placed = self._place_buy(symbol, price, amount_usd)
+            if placed is None:
+                return False
+            result, quantity = placed
+            amount_usd = quantity * price
             order_id = _order_id(result)
             self.db.record_entry(symbol, quantity, price, strategies, strategy=strategy, order_id=order_id)
             self._record_fill_async(order_id)
@@ -146,6 +148,26 @@ class OrderExecutor:
             logger.error("Buy order failed for %s: %s", symbol, e)
             self.notifier.notify_error(f"매수 실패: {symbol}", symbol=symbol)
             return False
+
+    def _place_buy(self, symbol: str, price: float, amount_usd: float) -> tuple[dict, float] | None:
+        """금액(소수점)으로 산다. 소수점 주문이 거절되는 종목은 금액 안에서 내림한 정수 수량으로 산다.
+
+        (주문 응답, 수량)을 돌려준다. 1주가 금액보다 비싸면 None.
+        """
+        if symbol not in self._whole_only:
+            try:
+                return self.client.buy_market_amount(symbol, amount_usd), round(amount_usd / price, 6)
+            except TossAPIError as e:
+                # 시간 초과나 서버 오류는 이미 체결됐을 수 있어 다시 주문하지 않는다
+                if e.status not in (400, 422) or e.code in _NOT_FRACTIONAL_ERRORS:
+                    raise
+                logger.warning("Fractional buy rejected for %s, using whole shares: %s", symbol, e)
+                self._whole_only.add(symbol)
+        quantity = int(amount_usd // price)
+        if quantity < 1:
+            logger.info("Cannot buy %s: one share $%.2f exceeds $%.2f per position", symbol, price, amount_usd)
+            return None
+        return self.client.buy_market(symbol, quantity), quantity
 
     def execute_sell(self, symbol: str, quantity: float, price: float, reason: str) -> bool:
         if self._fractional_blocked:

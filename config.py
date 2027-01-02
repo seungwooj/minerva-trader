@@ -79,7 +79,7 @@ DAILY_MAX_HOLD_DAYS = 10       # 눌림목, 인버스 최대 보유 거래일
 DAILY_INVERSE_STOP_PCT = -0.03 # 인버스 손절 (종가 기준)
 DAILY_DEFENSIVE_SYMBOLS = ("GLD", "SLV", "TLT", "IEF")
 DAILY_INVERSE_SYMBOLS = {"SH": "SPY", "PSQ": "QQQ", "RWM": "IWM", "DOG": "DIA"}
-WHOLE_SHARE_SYMBOLS = frozenset(DAILY_INVERSE_SYMBOLS)  # 토스에서 소수점 매수가 안 되는 종목. 1주 단위로 산다
+WHOLE_SHARE_SYMBOLS = frozenset(DAILY_INVERSE_SYMBOLS)  # 소수점 매수가 안 되는 것이 확인된 종목. 처음부터 1주 단위로 산다
 DAILY_EXCLUDED_ETFS = frozenset({"USO", "DBC", "UUP", "UNG"})  # 외국인 매도 대금 10% 원천징수(PTP) 가능
 DAILY_BUY_WINDOW_MIN = 30      # 개장 뒤 이 시간 안에 못 사면 그날은 포기
 
